@@ -12,11 +12,12 @@
 
 ## Prerequisites
 
-* DCU device driver >= 6.3.8
+* dtk driver >= 24.04
+* hy-smi v1.6.0
 
 ## Enabling DCU-sharing Support
 
-* [DCU-Device-Plugin](https://developer.sourcefind.cn/document/87ee5c5b-c10d-11f0-b077-0242ac150003?id=8df80ff9-c10e-11f0-b077-0242ac150003)
+* Deploy the dcu-vgpu-device-plugin [here](https://github.com/Project-HAMi/dcu-vgpu-device-plugin)
 
 
 ## Running DCU jobs
@@ -24,35 +25,38 @@
 Hygon DCUs can now be requested by a container
 using the `hygon.com/dcunum` , `hygon.com/dcumem` and `hygon.com/dcucores` resource type:
 
-```yaml
+```
 apiVersion: v1
 kind: Pod
 metadata:
-  name: vdcu-pytorch-demo
+  name: alexnet-tf-gpu-pod-mem
+  labels:
+    purpose: demo-tf-amdgpu
 spec:
   containers:
-    - name: vdcu-pytorch-demo
-      image: image.sourcefind.cn:5000/dcu/admin/base/pytorch:2.1.0-ubuntu22.04-dtk24.04.2-py3.10
-      command: [ "/bin/bash", "-c", "--" ]
-      args: [ "sleep infinity & wait" ]
+    - name: alexnet-tf-gpu-container
+      image: pytorch:resnet50
+      workingDir: /root
+      command: ["sleep","infinity"]
       resources:
         limits:
-          hygon.com/dcunum: 1   # requesting a vDCU
-          hygon.com/dcucores: 60  # each vDCU use 60% of total compute cores
-          hygon.com/dcumem: 2000  # each vDCU require 2000 MiB device memory
-```
-
-## View the virtual DCU specifications within the container
-
-To view the vDCU specifications within the container, it is necessary to configure the driver environment variables.
-```
-source /opt/hyhal/env.sh
-```
-
-Then, use the driver command to view the information of the virtual device.
+          hygon.com/dcunum: 1 # requesting a GPU
+          hygon.com/dcumem: 2000 # each dcu require 2000 MiB device memory
+          hygon.com/dcucores: 60 # each dcu use 60% of total compute cores
 
 ```
-hy-smi virtual -show-device-info
+
+## Enable vDCU inside container
+
+You need to enable vDCU inside container in order to use it.
+```
+source /opt/hygondriver/env.sh
+```
+
+check if you have successfully enabled vDCU by using following command
+
+```
+hy-virtual -show-device-info
 ```
 
 If you have an output like this, then you have successfully enabled vDCU inside container.
@@ -70,4 +74,6 @@ Launch your DCU tasks like you usually do
 
 1. DCU-sharing in init container is not supported, pods with "hygon.com/dcumem" in init container will never be scheduled.
 
-2. Only one vdcu can be acquired per container. If you want to mount multiple dcu devices, then you shouldn't set `hygon.com/dcumem` or `hygon.com/dcucores`
+2. Only one vdcu can be aquired per container. If you want to mount multiple dcu devices, then you shouldn't set `hygon.com/dcumem` or `hygon.com/dcucores`
+
+   

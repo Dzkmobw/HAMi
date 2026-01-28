@@ -34,7 +34,6 @@ package plugin
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,24 +44,21 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	spec "github.com/NVIDIA/k8s-device-plugin/api/config/v1"
+	cdiapi "github.com/container-orchestrated-devices/container-device-interface/pkg/cdi"
 	"github.com/google/uuid"
-	"github.com/imdario/mergo"
+	"golang.org/x/net/context"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/klog/v2"
 	kubeletdevicepluginv1beta1 "k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1"
-	cdiapi "tags.cncf.io/container-device-interface/pkg/cdi"
 
+	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device-plugin/nvidiadevice/nvinternal/cdi"
-	"github.com/Project-HAMi/HAMi/pkg/device-plugin/nvidiadevice/nvinternal/imex"
 	"github.com/Project-HAMi/HAMi/pkg/device-plugin/nvidiadevice/nvinternal/rm"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
-	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
@@ -71,8 +67,6 @@ const (
 	deviceListAsVolumeMountsHostPath          = "/dev/null"
 	deviceListAsVolumeMountsContainerPathRoot = "/var/run/nvidia-container-devices"
 	NodeLockNvidia                            = "hami.io/mutex.lock"
-	ConfigFilePath                            = "/config/config.json"
-	deviceListEnvVar                          = "NVIDIA_VISIBLE_DEVICES"
 )
 
 var (
@@ -86,7 +80,6 @@ func init() {
 
 // NvidiaDevicePlugin implements the Kubernetes device plugin API
 type NvidiaDevicePlugin struct {
-	ctx                  context.Context
 	rm                   rm.ResourceManager
 	config               *nvidia.DeviceConfig
 	deviceListEnvvar     string
@@ -94,28 +87,20 @@ type NvidiaDevicePlugin struct {
 	socket               string
 	schedulerConfig      nvidia.NvidiaConfig
 
-	applyMutex                 sync.Mutex
-	disableHealthChecks        chan bool
-	ackDisableHealthChecks     chan bool
-	disableWatchAndRegister    chan bool
-	ackDisableWatchAndRegister chan bool
-
 	cdiHandler          cdi.Interface
+	cdiEnabled          bool
 	cdiAnnotationPrefix string
 
 	operatingMode string
 	migCurrent    nvidia.MigPartedSpec
-	deviceCache   string
-
-	imexChannels imex.Channels
 
 	server *grpc.Server
 	health chan *rm.Device
-	stop   chan any
+	stop   chan interface{}
 }
 
-func readFromConfigFile(sConfig *nvidia.NvidiaConfig, path string) (string, error) {
-	jsonbyte, err := os.ReadFile(path)
+func readFromConfigFile(sConfig *nvidia.NvidiaConfig) (string, error) {
+	jsonbyte, err := os.ReadFile("/config/config.json")
 	mode := "hami-core"
 	if err != nil {
 		return "", err
@@ -129,8 +114,14 @@ func readFromConfigFile(sConfig *nvidia.NvidiaConfig, path string) (string, erro
 	for _, val := range deviceConfigs.Nodeconfig {
 		if os.Getenv(util.NodeNameEnvName) == val.Name {
 			klog.Infof("Reading config from file %s", val.Name)
-			if err := mergo.Merge(&sConfig.NodeDefaultConfig, val.NodeDefaultConfig, mergo.WithOverride); err != nil {
-				return "", err
+			if val.Devicememoryscaling > 0 {
+				sConfig.DeviceMemoryScaling = val.Devicememoryscaling
+			}
+			if val.Devicecorescaling > 0 {
+				sConfig.DeviceCoreScaling = val.Devicecorescaling
+			}
+			if val.Devicesplitcount > 0 {
+				sConfig.DeviceSplitCount = val.Devicesplitcount
 			}
 			if val.FilterDevice != nil && (len(val.FilterDevice.UUID) > 0 || len(val.FilterDevice.Index) > 0) {
 				nvidia.DevicePluginFilterDevice = val.FilterDevice
@@ -144,72 +135,50 @@ func readFromConfigFile(sConfig *nvidia.NvidiaConfig, path string) (string, erro
 	return mode, nil
 }
 
-func LoadNvidiaDevicePluginConfig() (*config.Config, string, error) {
-	sConfig, err := config.LoadConfig(*ConfigFile)
+// NewNvidiaDevicePlugin returns an initialized NvidiaDevicePlugin
+func NewNvidiaDevicePlugin(config *nvidia.DeviceConfig, resourceManager rm.ResourceManager, cdiHandler cdi.Interface, cdiEnabled bool) *NvidiaDevicePlugin {
+	_, name := resourceManager.Resource().Split()
+
+	deviceListStrategies, _ := spec.NewDeviceListStrategies(*config.Flags.Plugin.DeviceListStrategy)
+
+	sConfig, err := device.LoadConfig(*ConfigFile)
+	klog.Infoln("reading config=", config, "resourceName", config.ResourceName, "configfile=", *ConfigFile, "sconfig=", sConfig)
 	if err != nil {
 		klog.Fatalf(`failed to load device config file %s: %v`, *ConfigFile, err)
 	}
-	mode, err := readFromConfigFile(&sConfig.NvidiaConfig, ConfigFilePath)
+	mode, err := readFromConfigFile(&sConfig.NvidiaConfig)
 	if err != nil {
 		klog.Errorf("readFromConfigFile err:%s", err.Error())
 	}
-	return sConfig, mode, nil
-}
-
-// getPluginSocketPath returns the socket to use for the specified resource.
-func getPluginSocketPath(resource spec.ResourceName) string {
-	_, name := resource.Split()
-	pluginName := "nvidia-" + name
-	return filepath.Join(kubeletdevicepluginv1beta1.DevicePluginPath, pluginName) + ".sock"
-}
-
-// NewNvidiaDevicePlugin returns an initialized NvidiaDevicePlugin
-func (o *options) devicePluginForResource(ctx context.Context, nvconfig *nvidia.DeviceConfig, resourceManager rm.ResourceManager, sConfig *config.Config, mode string) (Interface, error) {
-	_, name := resourceManager.Resource().Split()
-
-	deviceListStrategies, _ := spec.NewDeviceListStrategies(*nvconfig.Flags.Plugin.DeviceListStrategy)
-
-	klog.Infoln("reading config=", nvconfig, "resourceName", nvconfig.ResourceName, "configfile=", *ConfigFile, "sconfig=", sConfig)
-
 	// Initialize devices with configuration
-	if err := config.InitDevicesWithConfig(sConfig); err != nil {
+	if err := device.InitDevicesWithConfig(sConfig); err != nil {
 		klog.Fatalf("failed to initialize devices: %v", err)
 	}
 	return &NvidiaDevicePlugin{
-		ctx:                        ctx,
-		rm:                         resourceManager,
-		config:                     nvconfig,
-		deviceListEnvvar:           "NVIDIA_VISIBLE_DEVICES",
-		deviceListStrategies:       deviceListStrategies,
-		applyMutex:                 sync.Mutex{},
-		disableHealthChecks:        nil,
-		ackDisableHealthChecks:     nil,
-		disableWatchAndRegister:    nil,
-		ackDisableWatchAndRegister: nil,
-		socket:                     kubeletdevicepluginv1beta1.DevicePluginPath + "nvidia-" + name + ".sock",
-		cdiHandler:                 o.cdiHandler,
-		cdiAnnotationPrefix:        *o.config.Flags.Plugin.CDIAnnotationPrefix,
-		schedulerConfig:            sConfig.NvidiaConfig,
-		operatingMode:              mode,
-		migCurrent:                 nvidia.MigPartedSpec{},
-		deviceCache:                "",
+		rm:                   resourceManager,
+		config:               config,
+		deviceListEnvvar:     "NVIDIA_VISIBLE_DEVICES",
+		deviceListStrategies: deviceListStrategies,
+		socket:               kubeletdevicepluginv1beta1.DevicePluginPath + "nvidia-" + name + ".sock",
+		cdiHandler:           cdiHandler,
+		cdiEnabled:           cdiEnabled,
+		cdiAnnotationPrefix:  *config.Flags.Plugin.CDIAnnotationPrefix,
+		schedulerConfig:      sConfig.NvidiaConfig,
+		operatingMode:        mode,
+		migCurrent:           nvidia.MigPartedSpec{},
 
 		// These will be reinitialized every
 		// time the plugin server is restarted.
 		server: nil,
 		health: nil,
 		stop:   nil,
-	}, nil
+	}
 }
 
 func (plugin *NvidiaDevicePlugin) initialize() {
 	plugin.server = grpc.NewServer([]grpc.ServerOption{}...)
 	plugin.health = make(chan *rm.Device)
-	plugin.stop = make(chan any)
-	plugin.disableHealthChecks = make(chan bool, 1)
-	plugin.ackDisableHealthChecks = make(chan bool, 1)
-	plugin.disableWatchAndRegister = make(chan bool, 1)
-	plugin.ackDisableWatchAndRegister = make(chan bool, 1)
+	plugin.stop = make(chan interface{})
 }
 
 func (plugin *NvidiaDevicePlugin) cleanup() {
@@ -217,10 +186,6 @@ func (plugin *NvidiaDevicePlugin) cleanup() {
 	plugin.server = nil
 	plugin.health = nil
 	plugin.stop = nil
-	plugin.disableHealthChecks = nil
-	plugin.ackDisableHealthChecks = nil
-	plugin.disableWatchAndRegister = nil
-	plugin.ackDisableWatchAndRegister = nil
 }
 
 // Devices returns the full set of devices associated with the plugin.
@@ -230,20 +195,10 @@ func (plugin *NvidiaDevicePlugin) Devices() rm.Devices {
 
 // Start starts the gRPC server, registers the device plugin with the Kubelet,
 // and starts the device healthchecks.
-func (plugin *NvidiaDevicePlugin) Start(kubeletSocket string) error {
+func (plugin *NvidiaDevicePlugin) Start() error {
 	plugin.initialize()
 
-	deviceNumbers, err := GetDeviceNums()
-	if err != nil {
-		return err
-	}
-
-	deviceNames, err := GetDeviceNames()
-	if err != nil {
-		return err
-	}
-
-	err = plugin.Serve()
+	err := plugin.Serve()
 	if err != nil {
 		klog.Infof("Could not start device plugin for '%s': %s", plugin.rm.Resource(), err)
 		plugin.cleanup()
@@ -251,41 +206,15 @@ func (plugin *NvidiaDevicePlugin) Start(kubeletSocket string) error {
 	}
 	klog.Infof("Starting to serve '%s' on %s", plugin.rm.Resource(), plugin.socket)
 
-	err = plugin.Register(kubeletSocket)
+	err = plugin.Register()
 	if err != nil {
 		klog.Infof("Could not register device plugin: %s", err)
 		plugin.Stop()
 		return err
 	}
 	klog.Infof("Registered device plugin for '%s' with Kubelet", plugin.rm.Resource())
-	// Prepare the lock file sub directory.Due to the sequence of startup processes, both the device plugin
-	// and the vGPU monitor should attempt to create this directory by default to ensure its creation.
-	err = CreateMigApplyLockDir()
-	if err != nil {
-		klog.Fatalf("CreateMIGLockSubDir failed:%v", err)
-	}
 
-	// If the temporary lock file still exists, it may be a leftover from the last incomplete mig  application process.
-	// Delete the temporary lock file to make sure vgpu monitor can start.
-	err = RemoveMigApplyLock()
-	if err != nil {
-		klog.Fatalf("RemoveMigApplyLock failed:%v", err)
-	}
-
-	var deviceSupportMig bool
-	for _, name := range deviceNames {
-		deviceSupportMig = false
-		for _, migTemplate := range plugin.schedulerConfig.MigGeometriesList {
-			if containsModel(name, migTemplate.Models) {
-				deviceSupportMig = true
-				break
-			}
-		}
-		if !deviceSupportMig {
-			break
-		}
-	}
-	if deviceSupportMig {
+	if plugin.operatingMode == "mig" {
 		cmd := exec.Command("nvidia-mig-parted", "export")
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
@@ -297,38 +226,26 @@ func (plugin *NvidiaDevicePlugin) Start(kubeletSocket string) error {
 		outStr := stdout.Bytes()
 		yaml.Unmarshal(outStr, &plugin.migCurrent)
 		os.WriteFile("/tmp/migconfig.yaml", outStr, os.ModePerm)
-		if plugin.operatingMode == "mig" {
-			HamiInitMigConfig, err := plugin.processMigConfigs(plugin.migCurrent.MigConfigs, deviceNumbers)
-			if err != nil {
-				klog.Infof("no device in node:%v", err)
+		if len(plugin.migCurrent.MigConfigs["current"]) == 1 && len(plugin.migCurrent.MigConfigs["current"][0].Devices) == 0 {
+			idx := 0
+			plugin.migCurrent.MigConfigs["current"][0].Devices = make([]int32, 0)
+			for idx < GetDeviceNums() {
+				plugin.migCurrent.MigConfigs["current"][0].Devices = append(plugin.migCurrent.MigConfigs["current"][0].Devices, int32(idx))
+				idx++
 			}
-			plugin.migCurrent.MigConfigs["current"] = HamiInitMigConfig
-			klog.Infoln("Open Mig export", plugin.migCurrent)
-		} else {
-			plugin.migCurrent.MigConfigs = make(map[string]nvidia.MigConfigSpecSlice)
-			configSlice := nvidia.MigConfigSpecSlice{}
-			for i := 0; i < deviceNumbers; i++ {
-				conf := nvidia.MigConfigSpec{MigEnabled: false, Devices: []int32{int32(i)}}
-				configSlice = append(configSlice, conf)
-			}
-			plugin.migCurrent.MigConfigs["current"] = configSlice
-			klog.Infoln("Close Mig export", plugin.migCurrent)
 		}
+		klog.Infoln("Mig export", plugin.migCurrent)
 	}
 	go func() {
-		err := plugin.rm.CheckHealth(plugin.stop, plugin.health, plugin.disableHealthChecks, plugin.ackDisableHealthChecks)
+		err := plugin.rm.CheckHealth(plugin.stop, plugin.health)
 		if err != nil {
 			klog.Infof("Failed to start health check: %v; continuing with health checks disabled", err)
 		}
 	}()
 
 	go func() {
-		plugin.WatchAndRegister(plugin.disableWatchAndRegister, plugin.ackDisableWatchAndRegister)
+		plugin.WatchAndRegister()
 	}()
-
-	if deviceSupportMig {
-		plugin.ApplyMigTemplate()
-	}
 
 	return nil
 }
@@ -361,13 +278,6 @@ func (plugin *NvidiaDevicePlugin) Serve() error {
 		lastCrashTime := time.Now()
 		restartCount := 0
 		for {
-			// restart if it has not been too often
-			// i.e. if server has crashed more than 5 times and it didn't last more than one hour each time
-			if restartCount > 5 {
-				// quit
-				klog.Fatalf("GRPC server for '%s' has repeatedly crashed recently. Quitting", plugin.rm.Resource())
-			}
-
 			klog.Infof("Starting GRPC server for '%s'", plugin.rm.Resource())
 			err := plugin.server.Serve(sock)
 			if err == nil {
@@ -376,12 +286,18 @@ func (plugin *NvidiaDevicePlugin) Serve() error {
 
 			klog.Infof("GRPC server for '%s' crashed with error: %v", plugin.rm.Resource(), err)
 
+			// restart if it has not been too often
+			// i.e. if server has crashed more than 5 times and it didn't last more than one hour each time
+			if restartCount > 5 {
+				// quit
+				klog.Fatalf("GRPC server for '%s' has repeatedly crashed recently. Quitting", plugin.rm.Resource())
+			}
 			timeSinceLastCrash := time.Since(lastCrashTime).Seconds()
 			lastCrashTime = time.Now()
 			if timeSinceLastCrash > 3600 {
 				// it has been one hour since the last crash.. reset the count
 				// to reflect on the frequency
-				restartCount = 0
+				restartCount = 1
 			} else {
 				restartCount++
 			}
@@ -399,13 +315,8 @@ func (plugin *NvidiaDevicePlugin) Serve() error {
 }
 
 // Register registers the device plugin for the given resourceName with Kubelet.
-func (plugin *NvidiaDevicePlugin) Register(kubeletSocket string) error {
-	if kubeletSocket == "" {
-		klog.Info("Skipping registration with Kubelet")
-		return nil
-	}
-
-	conn, err := plugin.dial(kubeletSocket, 5*time.Second)
+func (plugin *NvidiaDevicePlugin) Register() error {
+	conn, err := plugin.dial(kubeletdevicepluginv1beta1.KubeletSocket, 5*time.Second)
 	if err != nil {
 		return err
 	}
@@ -490,21 +401,21 @@ func (plugin *NvidiaDevicePlugin) Allocate(ctx context.Context, reqs *kubeletdev
 		if strings.Contains(req.DevicesIDs[0], "MIG") {
 			if plugin.config.Sharing.TimeSlicing.FailRequestsGreaterThanOne && rm.AnnotatedIDs(req.DevicesIDs).AnyHasAnnotations() {
 				if len(req.DevicesIDs) > 1 {
-					PodAllocationFailed(nodename, current, NodeLockNvidia)
+					device.PodAllocationFailed(nodename, current, NodeLockNvidia)
 					return nil, fmt.Errorf("request for '%v: %v' too large: maximum request size for shared resources is 1", plugin.rm.Resource(), len(req.DevicesIDs))
 				}
 			}
 
 			for _, id := range req.DevicesIDs {
 				if !plugin.rm.Devices().Contains(id) {
-					PodAllocationFailed(nodename, current, NodeLockNvidia)
+					device.PodAllocationFailed(nodename, current, NodeLockNvidia)
 					return nil, fmt.Errorf("invalid allocation request for '%s': unknown device: %s", plugin.rm.Resource(), id)
 				}
 			}
 
 			response, err := plugin.getAllocateResponse(req.DevicesIDs)
 			if err != nil {
-				PodAllocationFailed(nodename, current, NodeLockNvidia)
+				device.PodAllocationFailed(nodename, current, NodeLockNvidia)
 				return nil, fmt.Errorf("failed to get allocate response: %v", err)
 			}
 			responses.ContainerResponses = append(responses.ContainerResponses, response)
@@ -512,11 +423,11 @@ func (plugin *NvidiaDevicePlugin) Allocate(ctx context.Context, reqs *kubeletdev
 			currentCtr, devreq, err := GetNextDeviceRequest(nvidia.NvidiaGPUDevice, *current)
 			klog.Infoln("deviceAllocateFromAnnotation=", devreq)
 			if err != nil {
-				PodAllocationFailed(nodename, current, NodeLockNvidia)
+				device.PodAllocationFailed(nodename, current, NodeLockNvidia)
 				return &kubeletdevicepluginv1beta1.AllocateResponse{}, err
 			}
 			if len(devreq) != len(reqs.ContainerRequests[idx].DevicesIDs) {
-				PodAllocationFailed(nodename, current, NodeLockNvidia)
+				device.PodAllocationFailed(nodename, current, NodeLockNvidia)
 				return &kubeletdevicepluginv1beta1.AllocateResponse{}, errors.New("device number not matched")
 			}
 			response, err := plugin.getAllocateResponse(plugin.GetContainerDeviceStrArray(devreq))
@@ -526,7 +437,7 @@ func (plugin *NvidiaDevicePlugin) Allocate(ctx context.Context, reqs *kubeletdev
 
 			err = EraseNextDeviceTypeFromAnnotation(nvidia.NvidiaGPUDevice, *current)
 			if err != nil {
-				PodAllocationFailed(nodename, current, NodeLockNvidia)
+				device.PodAllocationFailed(nodename, current, NodeLockNvidia)
 				return &kubeletdevicepluginv1beta1.AllocateResponse{}, err
 			}
 
@@ -537,11 +448,8 @@ func (plugin *NvidiaDevicePlugin) Allocate(ctx context.Context, reqs *kubeletdev
 				}
 				response.Envs["CUDA_DEVICE_SM_LIMIT"] = fmt.Sprint(devreq[0].Usedcores)
 				response.Envs["CUDA_DEVICE_MEMORY_SHARED_CACHE"] = fmt.Sprintf("%s/vgpu/%v.cache", hostHookPath, uuid.New().String())
-				if *plugin.schedulerConfig.DeviceMemoryScaling > 1 {
+				if plugin.schedulerConfig.DeviceMemoryScaling > 1 {
 					response.Envs["CUDA_OVERSUBSCRIBE"] = "true"
-				}
-				if *plugin.schedulerConfig.LogLevel != "" {
-					response.Envs["LIBCUDA_LOG_LEVEL"] = string(*plugin.schedulerConfig.LogLevel)
 				}
 				if plugin.schedulerConfig.DisableCoreLimit {
 					response.Envs[util.CoreLimitSwitch] = "disable"
@@ -601,88 +509,78 @@ func (plugin *NvidiaDevicePlugin) Allocate(ctx context.Context, reqs *kubeletdev
 		}
 	}
 	klog.Infoln("Allocate Response", responses.ContainerResponses)
-	PodAllocationTrySuccess(nodename, nvidia.NvidiaGPUDevice, NodeLockNvidia, current)
+	device.PodAllocationTrySuccess(nodename, nvidia.NvidiaGPUDevice, NodeLockNvidia, current)
 	return &responses, nil
 }
 
 func (plugin *NvidiaDevicePlugin) getAllocateResponse(requestIds []string) (*kubeletdevicepluginv1beta1.ContainerAllocateResponse, error) {
-	deviceIDs := plugin.uniqueDeviceIDsFromAnnotatedDeviceIDs(requestIds)
+	deviceIDs := plugin.deviceIDsFromAnnotatedDeviceIDs(requestIds)
 
-	// Create an empty response that will be updated as required below.
-	response := &kubeletdevicepluginv1beta1.ContainerAllocateResponse{
-		Envs: make(map[string]string),
+	responseID := uuid.New().String()
+	response, err := plugin.getAllocateResponseForCDI(responseID, deviceIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get allocate response for CDI: %v", err)
 	}
-	if plugin.deviceListStrategies.AnyCDIEnabled() {
-		responseID := uuid.New().String()
-		if err := plugin.updateResponseForCDI(response, responseID, deviceIDs...); err != nil {
-			return nil, fmt.Errorf("failed to get allocate response for CDI: %v", err)
-		}
+
+	response.Envs = plugin.apiEnvs(plugin.deviceListEnvvar, deviceIDs)
+	//if plugin.deviceListStrategies.Includes(spec.DeviceListStrategyVolumeMounts) || plugin.deviceListStrategies.Includes(spec.DeviceListStrategyEnvvar) {
+	//	response.Envs = plugin.apiEnvs(plugin.deviceListEnvvar, deviceIDs)
+	//}
+	/*
+		if plugin.deviceListStrategies.Includes(spec.DeviceListStrategyVolumeMounts) {
+			response.Envs = plugin.apiEnvs(plugin.deviceListEnvvar, []string{deviceListAsVolumeMountsContainerPathRoot})
+			response.Mounts = plugin.apiMounts(deviceIDs)
+		}*/
+	if *plugin.config.Flags.Plugin.PassDeviceSpecs {
+		response.Devices = plugin.apiDeviceSpecs(*plugin.config.Flags.NvidiaDriverRoot, requestIds)
 	}
-	// The following modifications are only made if at least one non-CDI device
-	// list strategy is selected.
-	if plugin.deviceListStrategies.AllCDIEnabled() {
+	if *plugin.config.Flags.GDSEnabled {
+		response.Envs["NVIDIA_GDS"] = "enabled"
+	}
+	if *plugin.config.Flags.MOFEDEnabled {
+		response.Envs["NVIDIA_MOFED"] = "enabled"
+	}
+
+	return &response, nil
+}
+
+// getAllocateResponseForCDI returns the allocate response for the specified device IDs.
+// This response contains the annotations required to trigger CDI injection in the container engine or nvidia-container-runtime.
+func (plugin *NvidiaDevicePlugin) getAllocateResponseForCDI(responseID string, deviceIDs []string) (kubeletdevicepluginv1beta1.ContainerAllocateResponse, error) {
+	response := kubeletdevicepluginv1beta1.ContainerAllocateResponse{}
+
+	if !plugin.cdiEnabled {
 		return response, nil
 	}
 
-	if plugin.deviceListStrategies.Includes(spec.DeviceListStrategyEnvVar) {
-		plugin.updateResponseForDeviceListEnvVar(response, deviceIDs...)
-		plugin.updateResponseForImexChannelsEnvVar(response)
-	}
-	if plugin.deviceListStrategies.Includes(spec.DeviceListStrategyVolumeMounts) {
-		plugin.updateResponseForDeviceMounts(response, deviceIDs...)
-	}
-	if plugin.config.Flags.Plugin.PassDeviceSpecs != nil && *plugin.config.Flags.Plugin.PassDeviceSpecs {
-		response.Devices = append(response.Devices, plugin.apiDeviceSpecs(*plugin.config.Flags.NvidiaDevRoot, requestIds)...)
-	}
-	if plugin.config.Flags.GDRCopyEnabled != nil && *plugin.config.Flags.GDRCopyEnabled {
-		response.Envs["NVIDIA_GDRCOPY"] = "enabled"
-	}
-	if plugin.config.Flags.GDSEnabled != nil && *plugin.config.Flags.GDSEnabled {
-		response.Envs["NVIDIA_GDS"] = "enabled"
-	}
-	if plugin.config.Flags.MOFEDEnabled != nil && *plugin.config.Flags.MOFEDEnabled {
-		response.Envs["NVIDIA_MOFED"] = "enabled"
-	}
-	return response, nil
-}
-
-// updateResponseForCDI updates the specified response for the given device IDs.
-// This response contains the annotations required to trigger CDI injection in the container engine or nvidia-container-runtime.
-func (plugin *NvidiaDevicePlugin) updateResponseForCDI(response *kubeletdevicepluginv1beta1.ContainerAllocateResponse, responseID string, deviceIDs ...string) error {
 	var devices []string
 	for _, id := range deviceIDs {
 		devices = append(devices, plugin.cdiHandler.QualifiedName("gpu", id))
 	}
-	for _, channel := range plugin.imexChannels {
-		devices = append(devices, plugin.cdiHandler.QualifiedName("imex-channel", channel.ID))
+
+	if *plugin.config.Flags.GDSEnabled {
+		devices = append(devices, plugin.cdiHandler.QualifiedName("gds", "all"))
+	}
+	if *plugin.config.Flags.MOFEDEnabled {
+		devices = append(devices, plugin.cdiHandler.QualifiedName("mofed", "all"))
 	}
 
-	devices = append(devices, plugin.cdiHandler.AdditionalDevices()...)
-
 	if len(devices) == 0 {
-		return nil
+		return response, nil
 	}
 
 	if plugin.deviceListStrategies.Includes(spec.DeviceListStrategyCDIAnnotations) {
-		annotations, err := plugin.getCDIDeviceAnnotations(responseID, devices...)
+		annotations, err := plugin.getCDIDeviceAnnotations(responseID, devices)
 		if err != nil {
-			return err
+			return response, err
 		}
 		response.Annotations = annotations
 	}
-	if plugin.deviceListStrategies.Includes(spec.DeviceListStrategyCDICRI) {
-		for _, device := range devices {
-			cdiDevice := kubeletdevicepluginv1beta1.CDIDevice{
-				Name: device,
-			}
-			response.CDIDevices = append(response.CDIDevices, &cdiDevice)
-		}
-	}
 
-	return nil
+	return response, nil
 }
 
-func (plugin *NvidiaDevicePlugin) getCDIDeviceAnnotations(id string, devices ...string) (map[string]string, error) {
+func (plugin *NvidiaDevicePlugin) getCDIDeviceAnnotations(id string, devices []string) (map[string]string, error) {
 	annotations, err := cdiapi.UpdateAnnotations(map[string]string{}, "nvidia-device-plugin", id, devices)
 	if err != nil {
 		return nil, fmt.Errorf("failed to add CDI annotations: %v", err)
@@ -709,17 +607,13 @@ func (plugin *NvidiaDevicePlugin) PreStartContainer(context.Context, *kubeletdev
 
 // dial establishes the gRPC communication with the registered device plugin.
 func (plugin *NvidiaDevicePlugin) dial(unixSocketPath string, timeout time.Duration) (*grpc.ClientConn, error) {
-	ctx, cancel := context.WithTimeout(plugin.ctx, timeout)
-	defer cancel()
-	//nolint:staticcheck  // TODO: Switch to grpc.NewClient
-	c, err := grpc.DialContext(ctx, unixSocketPath,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		//nolint:staticcheck  // TODO: WithBlock is deprecated.
-		grpc.WithBlock(),
-		grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", addr)
+	c, err := grpc.Dial(unixSocketPath, grpc.WithInsecure(), grpc.WithBlock(),
+		grpc.WithTimeout(timeout),
+		grpc.WithDialer(func(addr string, timeout time.Duration) (net.Conn, error) {
+			return net.DialTimeout("unix", addr, timeout)
 		}),
 	)
+
 	if err != nil {
 		return nil, err
 	}
@@ -727,7 +621,7 @@ func (plugin *NvidiaDevicePlugin) dial(unixSocketPath string, timeout time.Durat
 	return c, nil
 }
 
-func (plugin *NvidiaDevicePlugin) uniqueDeviceIDsFromAnnotatedDeviceIDs(ids []string) []string {
+func (plugin *NvidiaDevicePlugin) deviceIDsFromAnnotatedDeviceIDs(ids []string) []string {
 	var deviceIDs []string
 	if *plugin.config.Flags.Plugin.DeviceIDStrategy == spec.DeviceIDStrategyUUID {
 		deviceIDs = rm.AnnotatedIDs(ids).GetIDs()
@@ -735,55 +629,20 @@ func (plugin *NvidiaDevicePlugin) uniqueDeviceIDsFromAnnotatedDeviceIDs(ids []st
 	if *plugin.config.Flags.Plugin.DeviceIDStrategy == spec.DeviceIDStrategyIndex {
 		deviceIDs = plugin.rm.Devices().Subset(ids).GetIndices()
 	}
-	var uniqueIDs []string
-	seen := make(map[string]bool)
-	for _, id := range deviceIDs {
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		uniqueIDs = append(uniqueIDs, id)
-	}
-	return uniqueIDs
+	return deviceIDs
 }
 
-// updateResponseForDeviceListEnvVar sets the environment variable for the requested devices.
-func (plugin *NvidiaDevicePlugin) updateResponseForDeviceListEnvVar(response *kubeletdevicepluginv1beta1.ContainerAllocateResponse, deviceIDs ...string) {
-	response.Envs[deviceListEnvVar] = strings.Join(deviceIDs, ",")
+func (plugin *NvidiaDevicePlugin) apiDevices() []*kubeletdevicepluginv1beta1.Device {
+	return plugin.rm.Devices().GetPluginDevices(plugin.schedulerConfig.DeviceSplitCount)
 }
 
-// updateResponseForImexChannelsEnvVar sets the environment variable for the requested IMEX channels.
-func (plugin *NvidiaDevicePlugin) updateResponseForImexChannelsEnvVar(response *kubeletdevicepluginv1beta1.ContainerAllocateResponse) {
-	var channelIDs []string
-	for _, channel := range plugin.imexChannels {
-		channelIDs = append(channelIDs, channel.ID)
-	}
-	if len(channelIDs) > 0 {
-		response.Envs[spec.ImexChannelEnvVar] = strings.Join(channelIDs, ",")
+func (plugin *NvidiaDevicePlugin) apiEnvs(envvar string, deviceIDs []string) map[string]string {
+	return map[string]string{
+		envvar: strings.Join(deviceIDs, ","),
 	}
 }
 
-// updateResponseForDeviceMounts sets the mounts required to request devices if volume mounts are used.
-func (plugin *NvidiaDevicePlugin) updateResponseForDeviceMounts(response *kubeletdevicepluginv1beta1.ContainerAllocateResponse, deviceIDs ...string) {
-	plugin.updateResponseForDeviceListEnvVar(response, deviceListAsVolumeMountsContainerPathRoot)
-
-	for _, id := range deviceIDs {
-		mount := &kubeletdevicepluginv1beta1.Mount{
-			HostPath:      deviceListAsVolumeMountsHostPath,
-			ContainerPath: filepath.Join(deviceListAsVolumeMountsContainerPathRoot, id),
-		}
-		response.Mounts = append(response.Mounts, mount)
-	}
-	for _, channel := range plugin.imexChannels {
-		mount := &kubeletdevicepluginv1beta1.Mount{
-			HostPath:      deviceListAsVolumeMountsHostPath,
-			ContainerPath: filepath.Join(deviceListAsVolumeMountsContainerPathRoot, "imex", channel.ID),
-		}
-		response.Mounts = append(response.Mounts, mount)
-	}
-}
-
-func (plugin *NvidiaDevicePlugin) apiDeviceSpecs(devRoot string, ids []string) []*kubeletdevicepluginv1beta1.DeviceSpec {
+func (plugin *NvidiaDevicePlugin) apiDeviceSpecs(driverRoot string, ids []string) []*kubeletdevicepluginv1beta1.DeviceSpec {
 	optional := map[string]bool{
 		"/dev/nvidiactl":        true,
 		"/dev/nvidia-uvm":       true,
@@ -802,74 +661,11 @@ func (plugin *NvidiaDevicePlugin) apiDeviceSpecs(devRoot string, ids []string) [
 		}
 		spec := &kubeletdevicepluginv1beta1.DeviceSpec{
 			ContainerPath: p,
-			HostPath:      filepath.Join(devRoot, p),
+			HostPath:      filepath.Join(driverRoot, p),
 			Permissions:   "rw",
 		}
 		specs = append(specs, spec)
 	}
 
-	for _, channel := range plugin.imexChannels {
-		spec := &kubeletdevicepluginv1beta1.DeviceSpec{
-			ContainerPath: channel.Path,
-			// TODO: The HostPath property for a channel is not the correct value to use here.
-			// The `devRoot` there represents the devRoot in the current container when discovering devices
-			// and is set to "{{ .*config.Flags.Plugin.ContainerDriverRoot }}/dev".
-			// The devRoot in this context is the {{ .config.Flags.NvidiaDevRoot }} and defines the
-			// root for device nodes on the host. This is usually / or /run/nvidia/driver when the
-			// driver container is used.
-			HostPath:    filepath.Join(devRoot, channel.Path),
-			Permissions: "rw",
-		}
-		specs = append(specs, spec)
-	}
-
 	return specs
-}
-
-func (plugin *NvidiaDevicePlugin) apiDevices() []*kubeletdevicepluginv1beta1.Device {
-	return plugin.rm.Devices().GetPluginDevices(*plugin.schedulerConfig.DeviceSplitCount)
-}
-
-func (plugin *NvidiaDevicePlugin) processMigConfigs(migConfigs map[string]nvidia.MigConfigSpecSlice, deviceCount int) (nvidia.MigConfigSpecSlice, error) {
-	if migConfigs == nil {
-		return nil, fmt.Errorf("migConfigs cannot be nil")
-	}
-	if deviceCount <= 0 {
-		return nil, fmt.Errorf("deviceCount must be positive")
-	}
-
-	transformConfigs := func() (nvidia.MigConfigSpecSlice, error) {
-		var result nvidia.MigConfigSpecSlice
-
-		if len(migConfigs["current"]) == 1 && len(migConfigs["current"][0].Devices) == 0 {
-			for i := 0; i < deviceCount; i++ {
-				config := deepCopyMigConfig(migConfigs["current"][0])
-				config.Devices = []int32{int32(i)}
-				result = append(result, config)
-			}
-			return result, nil
-		}
-
-		deviceToConfig := make(map[int32]*nvidia.MigConfigSpec)
-		for i := range migConfigs["current"] {
-			for _, device := range migConfigs["current"][i].Devices {
-				deviceToConfig[device] = &migConfigs["current"][i]
-			}
-		}
-
-		for i := 0; i < deviceCount; i++ {
-			deviceIndex := int32(i)
-			config, exists := deviceToConfig[deviceIndex]
-			if !exists {
-				return nil, fmt.Errorf("device %d does not match any MIG configuration", i)
-			}
-			newConfig := deepCopyMigConfig(*config)
-			newConfig.Devices = []int32{deviceIndex}
-			result = append(result, newConfig)
-
-		}
-		return result, nil
-	}
-
-	return transformConfigs()
 }

@@ -25,8 +25,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/device/common"
+	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/client"
 
 	corev1 "k8s.io/api/core/v1"
@@ -44,13 +43,13 @@ const (
 	MluMemSplitEnable      = "CAMBRICON_SPLIT_ENABLE"
 	MLUInUse               = "cambricon.com/use-mlutype"
 	MLUNoUse               = "cambricon.com/nouse-mlutype"
-	// MLUUseUUID annotation specifies a comma-separated list of MLU UUIDs to use.
+	// MLUUseUUID is user can use specify MLU device for set MLU UUID.
 	MLUUseUUID = "cambricon.com/use-gpuuuid"
-	// MLUNoUseUUID annotation specifies a comma-separated list of MLU UUIDs to exclude.
+	// MLUNoUseUUID is user can not use specify MLU device for set MLU UUID.
 	MLUNoUseUUID          = "cambricon.com/nouse-gpuuuid"
 	DsmluLockTime         = "cambricon.com/dsmlu.lock"
 	DsmluProfile          = "CAMBRICON_DSMLU_PROFILE"
-	DsmluResourceAssigned = "CAMBRICON_DSMLU_ASSIGNED"
+	DsmluResourceAssigned = "CAMBRICON_DSMLU_ASSIGHED"
 	retry                 = 5
 )
 
@@ -79,11 +78,8 @@ func InitMLUDevice(config CambriconConfig) *CambriconDevices {
 	MLUResourceCount = config.ResourceCountName
 	MLUResourceMemory = config.ResourceMemoryName
 	MLUResourceCores = config.ResourceCoreName
-	_, ok := device.InRequestDevices[CambriconMLUDevice]
-	if !ok {
-		device.InRequestDevices[CambriconMLUDevice] = "hami.io/cambricon-mlu-devices-to-allocate"
-		device.SupportDevices[CambriconMLUDevice] = "hami.io/cambricon-mlu-devices-allocated"
-	}
+	util.InRequestDevices[CambriconMLUDevice] = "hami.io/cambricon-mlu-devices-to-allocate"
+	util.SupportDevices[CambriconMLUDevice] = "hami.io/cambricon-mlu-devices-allocated"
 	return &CambriconDevices{}
 }
 
@@ -93,12 +89,12 @@ func (dev *CambriconDevices) CommonWord() string {
 
 func (dev *CambriconDevices) setNodeLock(node *corev1.Node) error {
 	ctx := context.Background()
-	if _, ok := node.Annotations[DsmluLockTime]; ok {
+	if _, ok := node.ObjectMeta.Annotations[DsmluLockTime]; ok {
 		return fmt.Errorf("node %s is locked", node.Name)
 	}
 
 	patchedAnnotation, err := json.Marshal(
-		map[string]any{
+		map[string]interface{}{
 			"metadata": map[string]map[string]string{"annotations": {
 				DsmluLockTime: time.Now().Format(time.RFC3339),
 			}}})
@@ -131,10 +127,10 @@ func (dev *CambriconDevices) LockNode(n *corev1.Node, p *corev1.Pod) error {
 	if !found {
 		return nil
 	}
-	if _, ok := n.Annotations[DsmluLockTime]; !ok {
+	if _, ok := n.ObjectMeta.Annotations[DsmluLockTime]; !ok {
 		return dev.setNodeLock(n)
 	}
-	lockTime, err := time.Parse(time.RFC3339, n.Annotations[DsmluLockTime])
+	lockTime, err := time.Parse(time.RFC3339, n.ObjectMeta.Annotations[DsmluLockTime])
 	if err != nil {
 		return err
 	}
@@ -159,18 +155,22 @@ func (dev *CambriconDevices) ReleaseNodeLock(n *corev1.Node, p *corev1.Pod) erro
 		return nil
 	}
 
-	newNode := n.DeepCopy()
-	delete(newNode.Annotations, DsmluLockTime)
-	_, err := client.GetClient().CoreV1().Nodes().Update(context.Background(), newNode, metav1.UpdateOptions{})
+	patchData := []byte(`[
+				{
+					"op": "remove",
+					"path": "/metadata/annotations/cambricon.com~1dsmlu.lock"
+				}
+			]`)
+
+	_, err := client.GetClient().CoreV1().Nodes().Patch(context.TODO(), n.Name, types.JSONPatchType, patchData, metav1.PatchOptions{})
 	for i := 0; i < retry && err != nil; i++ {
 		klog.ErrorS(err, "Failed to patch node annotation", "node", n.Name, "retry", i)
 		time.Sleep(time.Duration(rand.Intn(i+1)) * 10 * time.Millisecond)
-		_, err = client.GetClient().CoreV1().Nodes().Update(context.Background(), newNode, metav1.UpdateOptions{})
+		_, err = client.GetClient().CoreV1().Nodes().Patch(context.TODO(), n.Name, types.JSONPatchType, patchData, metav1.PatchOptions{})
 	}
 	if err != nil {
 		return fmt.Errorf("releaseNodeLock exceeds retry count %d", retry)
 	}
-	delete(n.Annotations, DsmluLockTime)
 	klog.InfoS("Node lock released", "node", n.Name)
 	return nil
 }
@@ -183,25 +183,21 @@ func (dev *CambriconDevices) CheckHealth(devType string, n *corev1.Node) (bool, 
 	return true, true
 }
 
-func (dev *CambriconDevices) GetNodeDevices(n corev1.Node) ([]*device.DeviceInfo, error) {
-	nodedevices := []*device.DeviceInfo{}
+func (dev *CambriconDevices) GetNodeDevices(n corev1.Node) ([]*util.DeviceInfo, error) {
+	nodedevices := []*util.DeviceInfo{}
 	i := 0
-	cards, ok := n.Status.Capacity.Name(corev1.ResourceName(MLUResourceCores), resource.DecimalSI).AsInt64()
-	if !ok || cards == 0 {
-		return []*device.DeviceInfo{}, fmt.Errorf("device not found %s", MLUResourceCores)
-	}
+	cards, _ := n.Status.Capacity.Name(corev1.ResourceName(MLUResourceCores), resource.DecimalSI).AsInt64()
 	memoryTotal, _ := n.Status.Capacity.Name(corev1.ResourceName(MLUResourceMemory), resource.DecimalSI).AsInt64()
 	for int64(i)*100 < cards {
-		nodedevices = append(nodedevices, &device.DeviceInfo{
-			Index:        uint(i),
-			ID:           n.Name + "-cambricon-mlu-" + fmt.Sprint(i),
-			Count:        100,
-			Devmem:       int32(memoryTotal * 256 * 100 / cards),
-			Devcore:      100,
-			Type:         CambriconMLUDevice,
-			Numa:         0,
-			Health:       true,
-			DeviceVendor: CambriconMLUCommonWord,
+		nodedevices = append(nodedevices, &util.DeviceInfo{
+			Index:   uint(i),
+			ID:      n.Name + "-cambricon-mlu-" + fmt.Sprint(i),
+			Count:   100,
+			Devmem:  int32(memoryTotal * 256 * 100 / cards),
+			Devcore: 100,
+			Type:    CambriconMLUDevice,
+			Numa:    0,
+			Health:  true,
 		})
 		i++
 	}
@@ -217,14 +213,43 @@ func (dev *CambriconDevices) MutateAdmission(ctr *corev1.Container, p *corev1.Po
 	return ok, nil
 }
 
-func (dev *CambriconDevices) checkType(annos map[string]string, d device.DeviceUsage, n device.ContainerDeviceRequest) (bool, bool, bool) {
+func (dev *CambriconDevices) CheckType(annos map[string]string, d util.DeviceUsage, n util.ContainerDeviceRequest) (bool, bool, bool) {
 	if strings.Compare(n.Type, CambriconMLUDevice) == 0 {
 		return true, true, false
 	}
 	return false, false, false
 }
 
-func (dev *CambriconDevices) GenerateResourceRequests(ctr *corev1.Container) device.ContainerDeviceRequest {
+func (dev *CambriconDevices) CheckUUID(annos map[string]string, d util.DeviceUsage) bool {
+	userUUID, ok := annos[MLUUseUUID]
+	if ok {
+		klog.V(5).Infof("check uuid for mlu user uuid [%s], device id is %s", userUUID, d.ID)
+		// use , symbol to connect multiple uuid
+		userUUIDs := strings.Split(userUUID, ",")
+		for _, uuid := range userUUIDs {
+			if d.ID == uuid {
+				return true
+			}
+		}
+		return false
+	}
+
+	noUserUUID, ok := annos[MLUNoUseUUID]
+	if ok {
+		klog.V(5).Infof("check uuid for mlu not user uuid [%s], device id is %s", noUserUUID, d.ID)
+		// use , symbol to connect multiple uuid
+		noUserUUIDs := strings.Split(noUserUUID, ",")
+		for _, uuid := range noUserUUIDs {
+			if d.ID == uuid {
+				return false
+			}
+		}
+		return true
+	}
+	return true
+}
+
+func (dev *CambriconDevices) GenerateResourceRequests(ctr *corev1.Container) util.ContainerDeviceRequest {
 	klog.Info("Start to count mlu devices for container ", ctr.Name)
 	mluResourceCount := corev1.ResourceName(MLUResourceCount)
 	mluResourceMem := corev1.ResourceName(MLUResourceMemory)
@@ -269,7 +294,7 @@ func (dev *CambriconDevices) GenerateResourceRequests(ctr *corev1.Container) dev
 				mempnum = 100
 			}
 
-			return device.ContainerDeviceRequest{
+			return util.ContainerDeviceRequest{
 				Nums:             int32(n),
 				Type:             CambriconMLUDevice,
 				Memreq:           int32(memnum),
@@ -278,138 +303,31 @@ func (dev *CambriconDevices) GenerateResourceRequests(ctr *corev1.Container) dev
 			}
 		}
 	}
-	return device.ContainerDeviceRequest{
+	return util.ContainerDeviceRequest{
 		Nums: 0,
 	}
 }
 
-func (dev *CambriconDevices) PatchAnnotations(pod *corev1.Pod, annoinput *map[string]string, pd device.PodDevices) map[string]string {
+func (dev *CambriconDevices) PatchAnnotations(annoinput *map[string]string, pd util.PodDevices) map[string]string {
 	devlist, ok := pd[CambriconMLUDevice]
 	if ok {
 		(*annoinput)[DsmluResourceAssigned] = "false"
 		(*annoinput)[DsmluProfile] = fmt.Sprintf("%d_%d_%d", devlist[0][0].Idx, devlist[0][0].Usedcores, devlist[0][0].Usedmem/256)
-		deviceStr := device.EncodePodSingleDevice(devlist)
-		(*annoinput)[device.InRequestDevices[CambriconMLUDevice]] = deviceStr
-		(*annoinput)[device.SupportDevices[CambriconMLUDevice]] = deviceStr
-		klog.V(5).Infof("pod add notation key [%s], values is [%s]", device.InRequestDevices[CambriconMLUDevice], deviceStr)
-		klog.V(5).Infof("pod add notation key [%s], values is [%s]", device.SupportDevices[CambriconMLUDevice], deviceStr)
-		return *annoinput
 	}
 	return *annoinput
 }
 
-func (dev *CambriconDevices) ScoreNode(node *corev1.Node, podDevices device.PodSingleDevice, previous []*device.DeviceUsage, policy string) float32 {
+func (dev *CambriconDevices) CustomFilterRule(allocated *util.PodDevices, request util.ContainerDeviceRequest, toAllocate util.ContainerDevices, device *util.DeviceUsage) bool {
+	return true
+}
+
+func (dev *CambriconDevices) ScoreNode(node *corev1.Node, podDevices util.PodSingleDevice, policy string) float32 {
 	return 0
 }
 
-func (dev *CambriconDevices) AddResourceUsage(pod *corev1.Pod, n *device.DeviceUsage, ctr *device.ContainerDevice) error {
+func (dev *CambriconDevices) AddResourceUsage(n *util.DeviceUsage, ctr *util.ContainerDevice) error {
 	n.Used++
 	n.Usedcores += ctr.Usedcores
 	n.Usedmem += ctr.Usedmem
 	return nil
-}
-
-func (cam *CambriconDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
-	k := request
-	originReq := k.Nums
-	prevnuma := -1
-	klog.InfoS("Allocating device for container request", "pod", klog.KObj(pod), "card request", k)
-	var tmpDevs map[string]device.ContainerDevices
-	tmpDevs = make(map[string]device.ContainerDevices)
-	reason := make(map[string]int)
-	for i := len(devices) - 1; i >= 0; i-- {
-		dev := devices[i]
-		klog.V(4).InfoS("scoring pod", "pod", klog.KObj(pod), "device", dev.ID, "Memreq", k.Memreq, "MemPercentagereq", k.MemPercentagereq, "Coresreq", k.Coresreq, "Nums", k.Nums, "device index", i)
-
-		_, found, numa := cam.checkType(pod.GetAnnotations(), *dev, k)
-		if !found {
-			reason[common.CardTypeMismatch]++
-			klog.V(5).InfoS(common.CardTypeMismatch, "pod", klog.KObj(pod), "device", dev.ID, dev.Type, k.Type)
-			continue
-		}
-		if numa && prevnuma != dev.Numa {
-			if k.Nums != originReq {
-				reason[common.NumaNotFit] += len(tmpDevs)
-				klog.V(5).InfoS(common.NumaNotFit, "pod", klog.KObj(pod), "device", dev.ID, "k.nums", k.Nums, "numa", numa, "prevnuma", prevnuma, "device numa", dev.Numa)
-			}
-			k.Nums = originReq
-			prevnuma = dev.Numa
-			tmpDevs = make(map[string]device.ContainerDevices)
-		}
-		if !device.CheckUUID(pod.GetAnnotations(), dev.ID, MLUUseUUID, MLUNoUseUUID, cam.CommonWord()) {
-			reason[common.CardUUIDMismatch]++
-			klog.V(5).InfoS(common.CardUUIDMismatch, "pod", klog.KObj(pod), "device", dev.ID, "current device info is:", *dev)
-			continue
-		}
-
-		memreq := int32(0)
-		if dev.Count <= dev.Used {
-			reason[common.CardTimeSlicingExhausted]++
-			klog.V(5).InfoS(common.CardTimeSlicingExhausted, "pod", klog.KObj(pod), "device", dev.ID, "count", dev.Count, "used", dev.Used)
-			continue
-		}
-		if k.Coresreq > 100 {
-			klog.ErrorS(nil, "core limit can't exceed 100", "pod", klog.KObj(pod), "device", dev.ID)
-			k.Coresreq = 100
-			//return false, tmpDevs
-		}
-		if k.Memreq > 0 {
-			memreq = k.Memreq
-		}
-		if k.MemPercentagereq != 101 && k.Memreq == 0 {
-			//This incurs an issue
-			memreq = dev.Totalmem * k.MemPercentagereq / 100
-		}
-		if dev.Totalmem-dev.Usedmem < memreq {
-			reason[common.CardInsufficientMemory]++
-			klog.V(5).InfoS(common.CardInsufficientMemory, "pod", klog.KObj(pod), "device", dev.ID, "device index", i, "device total memory", dev.Totalmem, "device used memory", dev.Usedmem, "request memory", memreq)
-			continue
-		}
-		if dev.Totalcore-dev.Usedcores < k.Coresreq {
-			reason[common.CardInsufficientCore]++
-			klog.V(5).InfoS(common.CardInsufficientCore, "pod", klog.KObj(pod), "device", dev.ID, "device index", i, "device total core", dev.Totalcore, "device used core", dev.Usedcores, "request cores", k.Coresreq)
-			continue
-		}
-		// Coresreq=100 indicates it want this card exclusively
-		if dev.Totalcore == 100 && k.Coresreq == 100 && dev.Used > 0 {
-			reason[common.ExclusiveDeviceAllocateConflict]++
-			klog.V(5).InfoS(common.ExclusiveDeviceAllocateConflict, "pod", klog.KObj(pod), "device", dev.ID, "device index", i, "used", dev.Used)
-			continue
-		}
-		// You can't allocate core=0 job to an already full GPU
-		if dev.Totalcore != 0 && dev.Usedcores == dev.Totalcore && k.Coresreq == 0 {
-			reason[common.CardComputeUnitsExhausted]++
-			klog.V(5).InfoS(common.CardComputeUnitsExhausted, "pod", klog.KObj(pod), "device", dev.ID, "device index", i)
-			continue
-		}
-
-		if k.Nums > 0 {
-			klog.V(5).InfoS("find fit device", "pod", klog.KObj(pod), "device", dev.ID)
-			k.Nums--
-			tmpDevs[k.Type] = append(tmpDevs[k.Type], device.ContainerDevice{
-				Idx:       int(dev.Index),
-				UUID:      dev.ID,
-				Type:      k.Type,
-				Usedmem:   memreq,
-				Usedcores: k.Coresreq,
-			})
-		}
-		if k.Nums == 0 {
-			klog.V(4).InfoS("device allocate success", "pod", klog.KObj(pod), "allocate device", tmpDevs)
-			return true, tmpDevs, ""
-		}
-	}
-	if len(tmpDevs) > 0 {
-		reason[common.AllocatedCardsInsufficientRequest] = len(tmpDevs)
-		klog.V(5).InfoS(common.AllocatedCardsInsufficientRequest, "pod", klog.KObj(pod), "request", originReq, "allocated", len(tmpDevs))
-	}
-	return false, tmpDevs, common.GenReason(reason, len(devices))
-}
-
-func (dev *CambriconDevices) GetResourceNames() device.ResourceNames {
-	return device.ResourceNames{
-		ResourceCountName:  MLUResourceCount,
-		ResourceMemoryName: MLUResourceMemory,
-		ResourceCoreName:   MLUResourceCores,
-	}
 }

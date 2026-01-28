@@ -25,7 +25,7 @@
 
 ## 开启GPU复用
 
-* 部署'MT-CloudNative Toolkit'，摩尔线程的GPU共享需要配合厂家提供的'MT-CloudNative Toolkit'一起使用，请联系设备提供方获取
+* 部署'gpu-manager'，天数智芯的GPU共享需要配合厂家提供的'MT-CloudNative Toolkit'一起使用，请联系设备提供方获取
 
 > **注意:** *（可选），部署完之后，卸载掉mt-mutating-webhook与mt-scheduler组件，因为这部分功能将由HAMi调度器提供*
 
@@ -39,7 +39,7 @@ helm install hami hami-charts/hami --set scheduler.kubeScheduler.imageTag={your 
 
 通过指定`mthreads.com/vgpu`, `mthreads.com/sgpu-memory` and `mthreads.com/sgpu-core`这3个参数，可以确定容器申请的切片个数，对应的显存和算力核组
 
-```yaml
+```
 apiVersion: v1
 kind: Pod
 metadata:
@@ -47,7 +47,7 @@ metadata:
 spec:
   restartPolicy: OnFailure
   containers:
-    - image: core.harbor.zlidc.mthreads.com:30003/mt-ai/lm-qy2:v17-mpc
+    - image: core.harbor.zlidc.mthreads.com:30003/mt-ai/lm-qy2:v17-mpc 
       imagePullPolicy: IfNotPresent
       name: gpushare-pod-1
       command: ["sleep"]
@@ -62,3 +62,7 @@ spec:
 > **注意1:** *每一单位的sgpu-memory代表512M的显存.*
 
 > **注意2:** *查看更多的[用例](../examples/mthreads/).*
+
+
+
+   

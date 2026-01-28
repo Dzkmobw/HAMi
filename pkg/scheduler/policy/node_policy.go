@@ -27,7 +27,7 @@ import (
 type NodeScore struct {
 	NodeID  string
 	Node    *corev1.Node
-	Devices device.PodDevices
+	Devices util.PodDevices
 	// Score recode every node all device user/allocate score
 	Score float32
 }
@@ -53,23 +53,16 @@ func (l NodeScoreList) Less(i, j int) bool {
 	return l.NodeList[i].Score < l.NodeList[j].Score
 }
 
-func (ns *NodeScore) OverrideScore(previous []*device.DeviceUsage, policy string) {
+func (ns *NodeScore) OverrideScore(devices DeviceUsageList, policy string) {
 	// current user having request resource
-	devScore := float32(0)
+	devscore := float32(0)
 	for idx, val := range ns.Devices {
-		devScore += device.GetDevices()[idx].ScoreNode(ns.Node, val, previous, policy)
+		devscore += device.GetDevices()[idx].ScoreNode(ns.Node, val, policy)
 	}
-	ns.Score += devScore
-	klog.V(2).Infof("node %s default score is %f, computer override score is %f", ns.NodeID, ns.Score-devScore, ns.Score)
-}
-
-func (ns *NodeScore) SnapshotDevice(devices DeviceUsageList) []*device.DeviceUsage {
-	snapshot := []*device.DeviceUsage{}
-	for _, val := range devices.DeviceLists {
-		tmp := *val.Device
-		snapshot = append(snapshot, &tmp)
+	if devscore > 0 {
+		ns.Score = devscore
+		klog.V(2).Infof("node %s computer overrided score is %f", ns.NodeID, ns.Score)
 	}
-	return snapshot
 }
 
 func (ns *NodeScore) ComputeDefaultScore(devices DeviceUsageList) {
@@ -90,6 +83,6 @@ func (ns *NodeScore) ComputeDefaultScore(devices DeviceUsageList) {
 	useScore := float32(used) / float32(total)
 	coreScore := float32(usedCore) / float32(totalCore)
 	memScore := float32(usedMem) / float32(totalMem)
-	ns.Score = float32(util.Weight) * (useScore + coreScore + memScore)
+	ns.Score = float32(Weight) * (useScore + coreScore + memScore)
 	klog.V(2).Infof("node %s computer default score is %f", ns.NodeID, ns.Score)
 }

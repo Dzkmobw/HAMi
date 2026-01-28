@@ -18,6 +18,7 @@ package scheduler
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
+	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
 type NodeUsage struct {
@@ -33,17 +35,15 @@ type NodeUsage struct {
 }
 
 type nodeManager struct {
-	nodes map[string]*device.NodeInfo
+	nodes map[string]*util.NodeInfo
 	mutex sync.RWMutex
 }
 
-func newNodeManager() *nodeManager {
-	return &nodeManager{
-		nodes: make(map[string]*device.NodeInfo),
-	}
+func (m *nodeManager) init() {
+	m.nodes = make(map[string]*util.NodeInfo)
 }
 
-func (m *nodeManager) addNode(nodeID string, nodeInfo *device.NodeInfo) {
+func (m *nodeManager) addNode(nodeID string, nodeInfo *util.NodeInfo) {
 	if nodeInfo == nil || len(nodeInfo.Devices) == 0 {
 		return
 	}
@@ -52,67 +52,73 @@ func (m *nodeManager) addNode(nodeID string, nodeInfo *device.NodeInfo) {
 	_, ok := m.nodes[nodeID]
 	if ok {
 		if len(nodeInfo.Devices) > 0 {
-			for vendor := range nodeInfo.Devices {
-				m.nodes[nodeID].Devices[vendor] = nodeInfo.Devices[vendor]
+			tmp := make([]util.DeviceInfo, 0, len(nodeInfo.Devices))
+			devices := device.GetDevices()
+			deviceType := ""
+			for _, val := range devices {
+				if strings.Contains(nodeInfo.Devices[0].Type, val.CommonWord()) {
+					deviceType = val.CommonWord()
+				}
 			}
+			for _, val := range m.nodes[nodeID].Devices {
+				if !strings.Contains(val.Type, deviceType) {
+					tmp = append(tmp, val)
+				}
+			}
+			m.nodes[nodeID].Devices = tmp
+			m.nodes[nodeID].Devices = append(m.nodes[nodeID].Devices, nodeInfo.Devices...)
 		}
-		m.nodes[nodeID].Node = nodeInfo.Node
 	} else {
 		m.nodes[nodeID] = nodeInfo
 	}
 }
 
-func (m *nodeManager) rmNodeDevices(nodeID string, deviceVendor string) {
+func (m *nodeManager) rmNodeDevice(nodeID string, nodeInfo *util.NodeInfo, deviceVendor string) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	nodeInfo := m.nodes[nodeID]
-	if nodeInfo == nil {
-		return
+	_, ok := m.nodes[nodeID]
+	if ok {
+		if len(m.nodes[nodeID].Devices) == 0 {
+			delete(m.nodes, nodeID)
+			return
+		}
+		klog.V(5).Infoln("before rm:", m.nodes[nodeID].Devices, "needs remove", nodeInfo.Devices)
+		tmp := make([]util.DeviceInfo, 0, len(m.nodes[nodeID].Devices)-len(nodeInfo.Devices))
+		for _, val := range m.nodes[nodeID].Devices {
+			if deviceVendor != val.DeviceVendor {
+				continue
+			}
+			found := false
+			for _, rmval := range nodeInfo.Devices {
+				if strings.Compare(val.ID, rmval.ID) == 0 {
+					found = true
+					break
+				}
+			}
+			if !found && len(val.ID) > 0 {
+				tmp = append(tmp, val)
+			}
+		}
+		m.nodes[nodeID].Devices = tmp
+		if len(m.nodes[nodeID].Devices) == 0 {
+			delete(m.nodes, nodeID)
+			return
+		}
+		klog.V(5).Infoln("Rm Devices res:", m.nodes[nodeID].Devices)
 	}
-	delete(m.nodes[nodeID].Devices, deviceVendor)
-	if len(m.nodes[nodeID].Devices) == 0 {
-		delete(m.nodes, nodeID)
-	}
-	klog.InfoS("Removing device from node", "nodeName", nodeID, "deviceVendor", deviceVendor)
 }
 
-func (m *nodeManager) rmNode(nodeID string) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	if _, ok := m.nodes[nodeID]; ok {
-		delete(m.nodes, nodeID)
-		klog.InfoS("Removing node from nodeManager", "nodeName", nodeID)
-	}
-}
-
-func (m *nodeManager) GetNode(nodeID string) (*device.NodeInfo, error) {
+func (m *nodeManager) GetNode(nodeID string) (*util.NodeInfo, error) {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
 	if n, ok := m.nodes[nodeID]; ok {
 		return n, nil
 	}
-	return &device.NodeInfo{}, fmt.Errorf("node %v not found", nodeID)
+	return &util.NodeInfo{}, fmt.Errorf("node %v not found", nodeID)
 }
 
-func (m *nodeManager) ListNodes() (map[string]*device.NodeInfo, error) {
+func (m *nodeManager) ListNodes() (map[string]*util.NodeInfo, error) {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
-	nodesCopy := make(map[string]*device.NodeInfo, len(m.nodes))
-	for nodeID, nodeInfo := range m.nodes {
-		if nodeInfo == nil || nodeInfo.Node == nil {
-			klog.Warningf("ListNodes nodes copy step skip node(%s) because of nil NodeInfo or NodeInfo.Node", nodeID)
-			continue
-		}
-		nodeInfoCopy := &device.NodeInfo{
-			ID:      nodeInfo.ID,
-			Node:    nodeInfo.Node.DeepCopy(),
-			Devices: make(map[string][]device.DeviceInfo),
-		}
-		for k, v := range nodeInfo.Devices {
-			nodeInfoCopy.Devices[k] = make([]device.DeviceInfo, len(v))
-			copy(nodeInfoCopy.Devices[k], v)
-		}
-		nodesCopy[nodeID] = nodeInfoCopy
-	}
-	return nodesCopy, nil
+	return m.nodes, nil
 }

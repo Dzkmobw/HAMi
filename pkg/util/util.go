@@ -19,8 +19,10 @@ package util
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,11 +36,23 @@ import (
 	"k8s.io/klog/v2"
 )
 
+const (
+	// OneContainerMultiDeviceSplitSymbol this is when one container use multi device, use : symbol to join device info.
+	OneContainerMultiDeviceSplitSymbol = ":"
+
+	// OnePodMultiContainerSplitSymbol this is when one pod having multi container and more than one container use device, use ; symbol to join device info.
+	OnePodMultiContainerSplitSymbol = ";"
+)
+
 var (
-	HandshakeAnnos map[string]string
+	InRequestDevices map[string]string
+	SupportDevices   map[string]string
+	HandshakeAnnos   map[string]string
 )
 
 func init() {
+	InRequestDevices = make(map[string]string)
+	SupportDevices = make(map[string]string)
 	HandshakeAnnos = make(map[string]string)
 }
 
@@ -48,7 +62,7 @@ func GetNode(nodename string) (*corev1.Node, error) {
 		return nil, fmt.Errorf("nodename is empty")
 	}
 
-	klog.V(5).InfoS("Fetching node", "nodeName", nodename)
+	klog.InfoS("Fetching node", "nodeName", nodename)
 	n, err := client.GetClient().CoreV1().Nodes().Get(context.Background(), nodename, metav1.GetOptions{})
 	if err != nil {
 		switch {
@@ -64,7 +78,7 @@ func GetNode(nodename string) (*corev1.Node, error) {
 		}
 	}
 
-	klog.V(5).InfoS("Successfully fetched node", "nodeName", nodename)
+	klog.InfoS("Successfully fetched node", "nodeName", nodename)
 	return n, nil
 }
 
@@ -129,15 +143,199 @@ func GetAllocatePodByNode(ctx context.Context, nodeName string) (*corev1.Pod, er
 	return nil, nil
 }
 
+func DecodeNodeDevices(str string) ([]*DeviceInfo, error) {
+	if !strings.Contains(str, OneContainerMultiDeviceSplitSymbol) {
+		return []*DeviceInfo{}, errors.New("node annotations not decode successfully")
+	}
+	tmp := strings.Split(str, OneContainerMultiDeviceSplitSymbol)
+	var retval []*DeviceInfo
+	for _, val := range tmp {
+		if strings.Contains(val, ",") {
+			items := strings.Split(val, ",")
+			if len(items) == 7 || len(items) == 9 {
+				count, _ := strconv.ParseInt(items[1], 10, 32)
+				devmem, _ := strconv.ParseInt(items[2], 10, 32)
+				devcore, _ := strconv.ParseInt(items[3], 10, 32)
+				health, _ := strconv.ParseBool(items[6])
+				numa, _ := strconv.Atoi(items[5])
+				mode := "hami-core"
+				index := 0
+				if len(items) == 9 {
+					index, _ = strconv.Atoi(items[7])
+					mode = items[8]
+				}
+				i := DeviceInfo{
+					ID:      items[0],
+					Count:   int32(count),
+					Devmem:  int32(devmem),
+					Devcore: int32(devcore),
+					Type:    items[4],
+					Numa:    numa,
+					Health:  health,
+					Mode:    mode,
+					Index:   uint(index),
+				}
+				retval = append(retval, &i)
+			} else {
+				return []*DeviceInfo{}, errors.New("node annotations not decode successfully")
+			}
+		}
+	}
+	return retval, nil
+}
+
+func EncodeNodeDevices(dlist []*DeviceInfo) string {
+	builder := strings.Builder{}
+	for _, val := range dlist {
+		builder.WriteString(val.ID)
+		builder.WriteString(",")
+		builder.WriteString(strconv.FormatInt(int64(val.Count), 10))
+		builder.WriteString(",")
+		builder.WriteString(strconv.Itoa(int(val.Devmem)))
+		builder.WriteString(",")
+		builder.WriteString(strconv.Itoa(int(val.Devcore)))
+		builder.WriteString(",")
+		builder.WriteString(val.Type)
+		builder.WriteString(",")
+		builder.WriteString(strconv.Itoa(val.Numa))
+		builder.WriteString(",")
+		builder.WriteString(strconv.FormatBool(val.Health))
+		builder.WriteString(",")
+		builder.WriteString(strconv.Itoa(int(val.Index)))
+		builder.WriteString(",")
+		builder.WriteString(val.Mode)
+		builder.WriteString(OneContainerMultiDeviceSplitSymbol)
+		//tmp += val.ID + "," + strconv.FormatInt(int64(val.Count), 10) + "," + strconv.Itoa(int(val.Devmem)) + "," + strconv.Itoa(int(val.Devcore)) + "," + val.Type + "," + strconv.Itoa(val.Numa) + "," + strconv.FormatBool(val.Health) + "," + strconv.Itoa(val.Index) + OneContainerMultiDeviceSplitSymbol
+	}
+	tmp := builder.String()
+	klog.V(5).Infof("Encoded node Devices: %s", tmp)
+	return tmp
+}
+
+func MarshalNodeDevices(dlist []*DeviceInfo) string {
+	data, err := json.Marshal(dlist)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+func UnMarshalNodeDevices(str string) ([]*DeviceInfo, error) {
+	var dlist []*DeviceInfo
+	err := json.Unmarshal([]byte(str), &dlist)
+	return dlist, err
+}
+
+func EncodeContainerDevices(cd ContainerDevices) string {
+	tmp := ""
+	for _, val := range cd {
+		tmp += val.UUID + "," + val.Type + "," + strconv.Itoa(int(val.Usedmem)) + "," + strconv.Itoa(int(val.Usedcores)) + OneContainerMultiDeviceSplitSymbol
+	}
+	klog.Infof("Encoded container Devices: %s", tmp)
+	return tmp
+	//return strings.Join(cd, ",")
+}
+
+func EncodeContainerDeviceType(cd ContainerDevices, t string) string {
+	tmp := ""
+	for _, val := range cd {
+		if strings.Compare(val.Type, t) == 0 {
+			tmp += val.UUID + "," + val.Type + "," + strconv.Itoa(int(val.Usedmem)) + "," + strconv.Itoa(int(val.Usedcores))
+		}
+		tmp += OneContainerMultiDeviceSplitSymbol
+	}
+	klog.Infof("Encoded container Certain Device type: %s->%s", t, tmp)
+	return tmp
+}
+
+func EncodePodSingleDevice(pd PodSingleDevice) string {
+	res := ""
+	for _, ctrdevs := range pd {
+		res = res + EncodeContainerDevices(ctrdevs)
+		res = res + OnePodMultiContainerSplitSymbol
+	}
+	klog.Infof("Encoded pod single devices %s", res)
+	return res
+}
+
+func EncodePodDevices(checklist map[string]string, pd PodDevices) map[string]string {
+	res := map[string]string{}
+	for devType, cd := range pd {
+		klog.Infoln("devtype=", devType)
+		res[checklist[devType]] = EncodePodSingleDevice(cd)
+	}
+	klog.Infof("Encoded pod Devices %s\n", res)
+	return res
+}
+
+func DecodeContainerDevices(str string) (ContainerDevices, error) {
+	if len(str) == 0 {
+		return ContainerDevices{}, nil
+	}
+	cd := strings.Split(str, OneContainerMultiDeviceSplitSymbol)
+	contdev := ContainerDevices{}
+	tmpdev := ContainerDevice{}
+	klog.V(5).Infof("Start to decode container device %s", str)
+	if len(str) == 0 {
+		return ContainerDevices{}, nil
+	}
+	for _, val := range cd {
+		if strings.Contains(val, ",") {
+			//fmt.Println("cd is ", val)
+			tmpstr := strings.Split(val, ",")
+			if len(tmpstr) < 4 {
+				return ContainerDevices{}, fmt.Errorf("pod annotation format error; information missing, please do not use nodeName field in task")
+			}
+			tmpdev.UUID = tmpstr[0]
+			tmpdev.Type = tmpstr[1]
+			devmem, _ := strconv.ParseInt(tmpstr[2], 10, 32)
+			tmpdev.Usedmem = int32(devmem)
+			devcores, _ := strconv.ParseInt(tmpstr[3], 10, 32)
+			tmpdev.Usedcores = int32(devcores)
+			contdev = append(contdev, tmpdev)
+		}
+	}
+	klog.V(5).Infof("Finished decoding container devices. Total devices: %d", len(contdev))
+	return contdev, nil
+}
+
+func DecodePodDevices(checklist map[string]string, annos map[string]string) (PodDevices, error) {
+	klog.V(5).Infof("checklist is [%+v], annos is [%+v]", checklist, annos)
+	if len(annos) == 0 {
+		return PodDevices{}, nil
+	}
+	pd := make(PodDevices)
+	for devID, devs := range checklist {
+		str, ok := annos[devs]
+		if !ok {
+			continue
+		}
+		pd[devID] = make(PodSingleDevice, 0)
+		for _, s := range strings.Split(str, OnePodMultiContainerSplitSymbol) {
+			cd, err := DecodeContainerDevices(s)
+			if err != nil {
+				return PodDevices{}, nil
+			}
+			if len(cd) == 0 {
+				continue
+			}
+			pd[devID] = append(pd[devID], cd)
+		}
+	}
+	klog.InfoS("Decoded pod annos", "poddevices", pd)
+	return pd, nil
+}
+
 func PatchNodeAnnotations(node *corev1.Node, annotations map[string]string) error {
 	type patchMetadata struct {
 		Annotations map[string]string `json:"annotations,omitempty"`
 	}
-	type patchNode struct {
+	type patchPod struct {
 		Metadata patchMetadata `json:"metadata"`
+		//Spec     patchSpec     `json:"spec,omitempty"`
 	}
 
-	p := patchNode{}
+	p := patchPod{}
 	p.Metadata.Annotations = annotations
 
 	bytes, err := json.Marshal(p)
@@ -145,10 +343,10 @@ func PatchNodeAnnotations(node *corev1.Node, annotations map[string]string) erro
 		return err
 	}
 	_, err = client.GetClient().CoreV1().Nodes().
-		Patch(context.Background(), node.Name, k8stypes.MergePatchType, bytes, metav1.PatchOptions{})
+		Patch(context.Background(), node.Name, k8stypes.StrategicMergePatchType, bytes, metav1.PatchOptions{})
 	if err != nil {
 		klog.Infoln("annotations=", annotations)
-		klog.Infof("patch node %v failed, %v", node.Name, err)
+		klog.Infof("patch pod %v failed, %v", node.Name, err)
 	}
 	return err
 }
@@ -160,6 +358,7 @@ func PatchPodAnnotations(pod *corev1.Pod, annotations map[string]string) error {
 	}
 	type patchPod struct {
 		Metadata patchMetadata `json:"metadata"`
+		//Spec     patchSpec     `json:"spec,omitempty"`
 	}
 
 	p := patchPod{}
@@ -176,7 +375,7 @@ func PatchPodAnnotations(pod *corev1.Pod, annotations map[string]string) error {
 	}
 	klog.V(5).Infof("patch pod %s/%s annotation content is %s", pod.Namespace, pod.Name, string(bytes))
 	_, err = client.GetClient().CoreV1().Pods(pod.Namespace).
-		Patch(context.Background(), pod.Name, k8stypes.MergePatchType, bytes, metav1.PatchOptions{})
+		Patch(context.Background(), pod.Name, k8stypes.StrategicMergePatchType, bytes, metav1.PatchOptions{})
 	if err != nil {
 		klog.Infof("patch pod %v failed, %v", pod.Name, err)
 	}
@@ -191,6 +390,18 @@ func InitKlogFlags() *flag.FlagSet {
 	return flagset
 }
 
+func CheckHealth(devType string, n *corev1.Node) (bool, bool) {
+	handshake := n.Annotations[HandshakeAnnos[devType]]
+	if strings.Contains(handshake, "Requesting") {
+		formertime, _ := time.Parse(time.DateTime, strings.Split(handshake, "_")[1])
+		return time.Now().Before(formertime.Add(time.Second * 60)), false
+	} else if strings.Contains(handshake, "Deleted") {
+		return true, false
+	} else {
+		return true, true
+	}
+}
+
 func MarkAnnotationsToDelete(devType string, nn string) error {
 	tmppat := make(map[string]string)
 	tmppat[devType] = "Deleted_" + time.Now().Format(time.DateTime)
@@ -202,20 +413,49 @@ func MarkAnnotationsToDelete(devType string, nn string) error {
 	return PatchNodeAnnotations(n, tmppat)
 }
 
-func GetGPUSchedulerPolicyByPod(defaultPolicy string, task *corev1.Pod) string {
-	userGPUPolicy := defaultPolicy
-	if task != nil && task.Annotations != nil {
-		if value, ok := task.Annotations[GPUSchedulerPolicyAnnotationKey]; ok {
-			userGPUPolicy = value
+// Enhanced ExtractMigTemplatesFromUUID with error handling.
+func ExtractMigTemplatesFromUUID(uuid string) (int, int, error) {
+	parts := strings.Split(uuid, "[")
+	if len(parts) < 2 {
+		return -1, -1, fmt.Errorf("invalid UUID format: missing '[' delimiter")
+	}
+
+	tmp := parts[1]
+	parts = strings.Split(tmp, "]")
+	if len(parts) < 2 {
+		return -1, -1, fmt.Errorf("invalid UUID format: missing ']' delimiter")
+	}
+
+	tmp = parts[0]
+	parts = strings.Split(tmp, "-")
+	if len(parts) < 2 {
+		return -1, -1, fmt.Errorf("invalid UUID format: missing '-' delimiter")
+	}
+
+	templateIdx, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return -1, -1, fmt.Errorf("invalid template index: %v", err)
+	}
+
+	pos, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return -1, -1, fmt.Errorf("invalid position: %v", err)
+	}
+
+	return templateIdx, pos, nil
+}
+
+func PlatternMIG(n *MigInUse, templates []Geometry, templateIdx int) {
+	for _, val := range templates[templateIdx] {
+		count := 0
+		for count < int(val.Count) {
+			n.Index = int32(templateIdx)
+			n.UsageList = append(n.UsageList, MigTemplateUsage{
+				Name:   val.Name,
+				Memory: val.Memory,
+				InUse:  false,
+			})
+			count++
 		}
 	}
-	return userGPUPolicy
-}
-
-func IsPodInTerminatedState(pod *corev1.Pod) bool {
-	return pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded
-}
-
-func AllContainersCreated(pod *corev1.Pod) bool {
-	return len(pod.Status.ContainerStatuses) >= len(pod.Spec.Containers)
 }

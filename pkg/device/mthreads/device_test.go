@@ -20,7 +20,7 @@ import (
 	"flag"
 	"testing"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/util"
 
 	"gotest.tools/v3/assert"
 	corev1 "k8s.io/api/core/v1"
@@ -182,7 +182,7 @@ func Test_GetNodeDevices(t *testing.T) {
 	tests := []struct {
 		name string
 		args corev1.Node
-		want []*device.DeviceInfo
+		want []*util.DeviceInfo
 	}{
 		{
 			name: "get node device",
@@ -197,17 +197,16 @@ func Test_GetNodeDevices(t *testing.T) {
 					},
 				},
 			},
-			want: []*device.DeviceInfo{
+			want: []*util.DeviceInfo{
 				{
-					Index:        uint(0),
-					ID:           "test-mthreads-0",
-					Count:        int32(100),
-					Devmem:       int32(8192),
-					Devcore:      int32(16),
-					Type:         MthreadsGPUDevice,
-					Numa:         0,
-					Health:       true,
-					DeviceVendor: MthreadsGPUCommonWord,
+					Index:   uint(0),
+					ID:      "test-mthreads-0",
+					Count:   int32(100),
+					Devmem:  int32(8192),
+					Devcore: int32(16),
+					Type:    MthreadsGPUDevice,
+					Numa:    0,
+					Health:  true,
 				},
 			},
 		},
@@ -228,7 +227,7 @@ func Test_PatchAnnotations(t *testing.T) {
 		name string
 		args struct {
 			annoinput *map[string]string
-			pd        device.PodDevices
+			pd        util.PodDevices
 		}
 		want map[string]string
 	}{
@@ -236,12 +235,12 @@ func Test_PatchAnnotations(t *testing.T) {
 			name: "exist device",
 			args: struct {
 				annoinput *map[string]string
-				pd        device.PodDevices
+				pd        util.PodDevices
 			}{
 				annoinput: &map[string]string{},
-				pd: device.PodDevices{
-					MthreadsGPUDevice: device.PodSingleDevice{
-						device.ContainerDevices{
+				pd: util.PodDevices{
+					MthreadsGPUDevice: util.PodSingleDevice{
+						util.ContainerDevices{
 							{
 								Idx:       0,
 								UUID:      "test1",
@@ -254,16 +253,16 @@ func Test_PatchAnnotations(t *testing.T) {
 				},
 			},
 			want: map[string]string{
-				device.SupportDevices[MthreadsGPUDevice]: "test1,Mthreads,1000,1:;",
-				"mthreads.com/gpu-index":                 "0",
-				"mthreads.com/predicate-node":            "",
+				util.SupportDevices[MthreadsGPUDevice]: "test1,Mthreads,1000,1:;",
+				"mthreads.com/gpu-index":               "0",
+				"mthreads.com/predicate-node":          "",
 			},
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			dev := MthreadsDevices{}
-			result := dev.PatchAnnotations(&corev1.Pod{}, test.args.annoinput, test.args.pd)
+			result := dev.PatchAnnotations(test.args.annoinput, test.args.pd)
 			assert.Equal(t, result[dev.CommonWord()], test.want[dev.CommonWord()])
 			assert.Equal(t, result["mthreads.com/gpu-index"], test.want["mthreads.com/gpu-index"])
 			assert.Equal(t, result["mthreads.com/predicate-node"], test.want["mthreads.com/predicate-node"])
@@ -271,13 +270,13 @@ func Test_PatchAnnotations(t *testing.T) {
 	}
 }
 
-func Test_checkType(t *testing.T) {
+func Test_CheckType(t *testing.T) {
 	tests := []struct {
 		name string
 		args struct {
 			annos map[string]string
-			d     device.DeviceUsage
-			n     device.ContainerDeviceRequest
+			d     util.DeviceUsage
+			n     util.ContainerDeviceRequest
 		}
 		want1 bool
 		want2 bool
@@ -287,12 +286,12 @@ func Test_checkType(t *testing.T) {
 			name: "the same type",
 			args: struct {
 				annos map[string]string
-				d     device.DeviceUsage
-				n     device.ContainerDeviceRequest
+				d     util.DeviceUsage
+				n     util.ContainerDeviceRequest
 			}{
 				annos: map[string]string{},
-				d:     device.DeviceUsage{},
-				n: device.ContainerDeviceRequest{
+				d:     util.DeviceUsage{},
+				n: util.ContainerDeviceRequest{
 					Type: MthreadsGPUDevice,
 				},
 			},
@@ -304,12 +303,12 @@ func Test_checkType(t *testing.T) {
 			name: "the different type",
 			args: struct {
 				annos map[string]string
-				d     device.DeviceUsage
-				n     device.ContainerDeviceRequest
+				d     util.DeviceUsage
+				n     util.ContainerDeviceRequest
 			}{
 				annos: map[string]string{},
-				d:     device.DeviceUsage{},
-				n: device.ContainerDeviceRequest{
+				d:     util.DeviceUsage{},
+				n: util.ContainerDeviceRequest{
 					Type: "test111",
 				},
 			},
@@ -321,10 +320,100 @@ func Test_checkType(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			dev := MthreadsDevices{}
-			result1, result2, result3 := dev.checkType(test.args.annos, test.args.d, test.args.n)
+			result1, result2, result3 := dev.CheckType(test.args.annos, test.args.d, test.args.n)
 			assert.Equal(t, result1, test.want1)
 			assert.Equal(t, result2, test.want2)
 			assert.Equal(t, result3, test.want3)
+		})
+	}
+}
+
+func Test_CheckUUID(t *testing.T) {
+	tests := []struct {
+		name string
+		args struct {
+			annos map[string]string
+			d     util.DeviceUsage
+		}
+		want bool
+	}{
+		{
+			name: "no annos",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{},
+				d:     util.DeviceUsage{},
+			},
+			want: true,
+		},
+		{
+			name: "use id the same as device id",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					MthreadsUseUUID: "test1",
+				},
+				d: util.DeviceUsage{
+					ID: "test1",
+				},
+			},
+			want: true,
+		},
+		{
+			name: "use id the different from device id",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					MthreadsUseUUID: "test1",
+				},
+				d: util.DeviceUsage{
+					ID: "test2",
+				},
+			},
+			want: false,
+		},
+		{
+			name: "no use id the same as device id",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					MthreadsNoUseUUID: "test1",
+				},
+				d: util.DeviceUsage{
+					ID: "test1",
+				},
+			},
+			want: false,
+		},
+		{
+			name: "no use id the different from device id",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					MthreadsNoUseUUID: "test1",
+				},
+				d: util.DeviceUsage{
+					ID: "test2",
+				},
+			},
+			want: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dev := MthreadsDevices{}
+			result := dev.CheckUUID(test.args.annos, test.args.d)
+			assert.Equal(t, result, test.want)
 		})
 	}
 }
@@ -333,7 +422,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 	tests := []struct {
 		name string
 		args *corev1.Container
-		want device.ContainerDeviceRequest
+		want util.ContainerDeviceRequest
 	}{
 		{
 			name: "all resources set to limit and request",
@@ -351,7 +440,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 					},
 				},
 			},
-			want: device.ContainerDeviceRequest{
+			want: util.ContainerDeviceRequest{
 				Nums:             int32(1),
 				Type:             MthreadsGPUDevice,
 				Memreq:           int32(512000),
@@ -370,7 +459,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 					},
 				},
 			},
-			want: device.ContainerDeviceRequest{},
+			want: util.ContainerDeviceRequest{},
 		},
 		{
 			name: "all resources don't set to limit,cores and memory don't set to request",
@@ -382,7 +471,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 					},
 				},
 			},
-			want: device.ContainerDeviceRequest{
+			want: util.ContainerDeviceRequest{
 				Nums:             int32(1),
 				Type:             MthreadsGPUDevice,
 				Memreq:           int32(0),
@@ -410,33 +499,33 @@ func Test_CustomFilterRule(t *testing.T) {
 	tests := []struct {
 		name string
 		args struct {
-			allocated  *device.PodDevices
-			request    device.ContainerDeviceRequest
-			toAllocate device.ContainerDevices
-			device     *device.DeviceUsage
+			allocated  *util.PodDevices
+			request    util.ContainerDeviceRequest
+			toAllocate util.ContainerDevices
+			device     *util.DeviceUsage
 		}
 		want bool
 	}{
 		{
 			name: "allocate device",
 			args: struct {
-				allocated  *device.PodDevices
-				request    device.ContainerDeviceRequest
-				toAllocate device.ContainerDevices
-				device     *device.DeviceUsage
+				allocated  *util.PodDevices
+				request    util.ContainerDeviceRequest
+				toAllocate util.ContainerDevices
+				device     *util.DeviceUsage
 			}{
-				allocated: &device.PodDevices{
-					MthreadsGPUDevice: device.PodSingleDevice{
-						device.ContainerDevices{
+				allocated: &util.PodDevices{
+					MthreadsGPUDevice: util.PodSingleDevice{
+						util.ContainerDevices{
 							{
 								UUID: "test123",
 							},
 						},
 					},
 				},
-				request:    device.ContainerDeviceRequest{},
-				toAllocate: device.ContainerDevices{},
-				device: &device.DeviceUsage{
+				request:    util.ContainerDeviceRequest{},
+				toAllocate: util.ContainerDevices{},
+				device: &util.DeviceUsage{
 					ID:   "test123",
 					Type: MthreadsGPUDevice,
 				},
@@ -446,23 +535,23 @@ func Test_CustomFilterRule(t *testing.T) {
 		{
 			name: "don't allocate device",
 			args: struct {
-				allocated  *device.PodDevices
-				request    device.ContainerDeviceRequest
-				toAllocate device.ContainerDevices
-				device     *device.DeviceUsage
+				allocated  *util.PodDevices
+				request    util.ContainerDeviceRequest
+				toAllocate util.ContainerDevices
+				device     *util.DeviceUsage
 			}{
-				allocated: &device.PodDevices{
-					MthreadsGPUDevice: device.PodSingleDevice{
-						device.ContainerDevices{
+				allocated: &util.PodDevices{
+					MthreadsGPUDevice: util.PodSingleDevice{
+						util.ContainerDevices{
 							{
 								UUID: "test456",
 							},
 						},
 					},
 				},
-				request:    device.ContainerDeviceRequest{},
-				toAllocate: device.ContainerDevices{},
-				device: &device.DeviceUsage{
+				request:    util.ContainerDeviceRequest{},
+				toAllocate: util.ContainerDevices{},
+				device: &util.DeviceUsage{
 					ID:   "test123",
 					Type: MthreadsGPUDevice,
 				},
@@ -473,460 +562,8 @@ func Test_CustomFilterRule(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			dev := MthreadsDevices{}
-			result := dev.customFilterRule(test.args.allocated, test.args.request, test.args.toAllocate, test.args.device)
+			result := dev.CustomFilterRule(test.args.allocated, test.args.request, test.args.toAllocate, test.args.device)
 			assert.Equal(t, result, test.want)
-		})
-	}
-}
-
-func TestDevices_Fit(t *testing.T) {
-	config := MthreadsConfig{
-		ResourceCountName:  "mthreads.com/vgpu",
-		ResourceMemoryName: "mthreads.com/sgpu-memory",
-		ResourceCoreName:   "mthreads.com/sgpu-core",
-	}
-	dev := InitMthreadsDevice(config)
-
-	tests := []struct {
-		name       string
-		devices    []*device.DeviceUsage
-		request    device.ContainerDeviceRequest
-		annos      map[string]string
-		wantFit    bool
-		wantLen    int
-		wantDevIDs []string
-		wantReason string
-	}{
-		{
-			name: "fit success",
-			devices: []*device.DeviceUsage{
-				{
-					ID:        "dev-0",
-					Index:     0,
-					Used:      0,
-					Count:     100,
-					Usedmem:   0,
-					Totalmem:  128,
-					Totalcore: 100,
-					Usedcores: 0,
-					Numa:      0,
-					Type:      MthreadsGPUDevice,
-					Health:    true,
-				},
-				{
-					ID:        "dev-1",
-					Index:     0,
-					Used:      0,
-					Count:     100,
-					Usedmem:   0,
-					Totalmem:  128,
-					Totalcore: 100,
-					Usedcores: 0,
-					Numa:      0,
-					Type:      MthreadsGPUDevice,
-					Health:    true,
-				},
-			},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           64,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             MthreadsGPUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    true,
-			wantLen:    1,
-			wantDevIDs: []string{"dev-1"},
-			wantReason: "",
-		},
-		{
-			name: "fit fail: memory not enough",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  128,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      MthreadsGPUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             MthreadsGPUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardInsufficientMemory",
-		},
-		{
-			name: "fit fail: core not enough",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1024,
-				Totalcore: 100,
-				Usedcores: 100,
-				Numa:      0,
-				Type:      MthreadsGPUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             MthreadsGPUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardInsufficientCore",
-		},
-		{
-			name: "fit fail: type mismatch",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  128,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Health:    true,
-				Type:      MthreadsGPUDevice,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Type:             "OtherType",
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardTypeMismatch",
-		},
-		{
-			name: "fit fail: user assign use uuid mismatch",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-1",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      MthreadsGPUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             2,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             MthreadsGPUDevice,
-			},
-			annos:      map[string]string{MthreadsUseUUID: "dev-0"},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardUuidMismatch",
-		},
-		{
-			name: "fit fail: user assign no use uuid match",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      MthreadsGPUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             2,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             MthreadsGPUDevice,
-			},
-			annos:      map[string]string{MthreadsNoUseUUID: "dev-0"},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardUuidMismatch",
-		},
-		{
-			name: "fit fail: card overused",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      100,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      MthreadsGPUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             MthreadsGPUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardTimeSlicingExhausted",
-		},
-		{
-			name: "fit success: but core limit can't exceed 100",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      MthreadsGPUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         120,
-				Type:             MthreadsGPUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    true,
-			wantLen:    1,
-			wantDevIDs: []string{"dev-0"},
-			wantReason: "",
-		},
-		{
-			name: "fit fail:  card exclusively",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      MthreadsGPUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         100,
-				Type:             MthreadsGPUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 ExclusiveDeviceAllocateConflict",
-		},
-		{
-			name: "fit fail:  CardComputeUnitsExhausted",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 100,
-				Numa:      0,
-				Type:      MthreadsGPUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         0,
-				Type:             MthreadsGPUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardComputeUnitsExhausted",
-		},
-		{
-			name: "fit fail:  AllocatedCardsInsufficientRequest",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 10,
-				Numa:      0,
-				Type:      MthreadsGPUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             2,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         20,
-				Type:             MthreadsGPUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 AllocatedCardsInsufficientRequest",
-		},
-		{
-			name: "fit success:  memory percentage",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 10,
-				Numa:      0,
-				Type:      MthreadsGPUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           0,
-				MemPercentagereq: 10,
-				Coresreq:         20,
-				Type:             MthreadsGPUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    true,
-			wantLen:    1,
-			wantDevIDs: []string{"dev-0"},
-			wantReason: "",
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			allocated := &device.PodDevices{}
-			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Annotations: test.annos,
-				},
-			}
-			fit, result, reason := dev.Fit(test.devices, test.request, pod, &device.NodeInfo{}, allocated)
-			if fit != test.wantFit {
-				t.Errorf("Fit: got %v, want %v", fit, test.wantFit)
-			}
-			if test.wantFit {
-				if len(result[MthreadsGPUDevice]) != test.wantLen {
-					t.Errorf("expected len: %d, got len %d", test.wantLen, len(result[MthreadsGPUDevice]))
-				}
-				for idx, id := range test.wantDevIDs {
-					if id != result[MthreadsGPUDevice][idx].UUID {
-						t.Errorf("expected device id: %s, got device id %s", id, result[MthreadsGPUDevice][idx].UUID)
-					}
-				}
-			}
-
-			if reason != test.wantReason {
-				t.Errorf("expected reason: %s, got reason: %s", test.wantReason, reason)
-			}
-		})
-	}
-}
-
-func TestDevices_AddResourceUsage(t *testing.T) {
-	tests := []struct {
-		name        string
-		deviceUsage *device.DeviceUsage
-		ctr         *device.ContainerDevice
-		wantErr     bool
-		wantUsage   *device.DeviceUsage
-	}{
-		{
-			name: "test add resource usage",
-			deviceUsage: &device.DeviceUsage{
-				ID:        "dev-0",
-				Used:      0,
-				Usedcores: 15,
-				Usedmem:   2000,
-			},
-			ctr: &device.ContainerDevice{
-				UUID:      "dev-0",
-				Usedcores: 50,
-				Usedmem:   1024,
-			},
-			wantUsage: &device.DeviceUsage{
-				ID:        "dev-0",
-				Used:      1,
-				Usedcores: 65,
-				Usedmem:   3024,
-			},
-			wantErr: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dev := &MthreadsDevices{}
-			if err := dev.AddResourceUsage(&corev1.Pod{}, tt.deviceUsage, tt.ctr); (err != nil) != tt.wantErr {
-				t.Errorf("AddResourceUsage() error=%v, wantErr %v", err, tt.wantErr)
-			}
-			if !tt.wantErr {
-				if tt.deviceUsage.Usedcores != tt.wantUsage.Usedcores {
-					t.Errorf("expected used cores: %d, got used cores %d", tt.wantUsage.Usedcores, tt.deviceUsage.Usedcores)
-				}
-				if tt.deviceUsage.Usedmem != tt.wantUsage.Usedmem {
-					t.Errorf("expected used mem: %d, got used mem %d", tt.wantUsage.Usedmem, tt.deviceUsage.Usedmem)
-				}
-				if tt.deviceUsage.Used != tt.wantUsage.Used {
-					t.Errorf("expected used: %d, got used %d", tt.wantUsage.Used, tt.deviceUsage.Used)
-				}
-			}
 		})
 	}
 }

@@ -19,25 +19,18 @@ package plugin
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
-	"golang.org/x/net/context"
 	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device-plugin/nvidiadevice/nvinternal/info"
-	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/util"
-	"github.com/Project-HAMi/HAMi/pkg/util/client"
-	"github.com/Project-HAMi/HAMi/pkg/util/nodelock"
 )
 
 // GetLibPath returns the path to the vGPU library.
@@ -49,13 +42,13 @@ func GetLibPath() string {
 	return libPath
 }
 
-func GetNextDeviceRequest(dtype string, p corev1.Pod) (corev1.Container, device.ContainerDevices, error) {
-	pdevices, err := device.DecodePodDevices(device.InRequestDevices, p.Annotations)
+func GetNextDeviceRequest(dtype string, p corev1.Pod) (corev1.Container, util.ContainerDevices, error) {
+	pdevices, err := util.DecodePodDevices(util.InRequestDevices, p.Annotations)
 	if err != nil {
-		return corev1.Container{}, device.ContainerDevices{}, err
+		return corev1.Container{}, util.ContainerDevices{}, err
 	}
-	klog.Infof("pod annotation decode value is %+v", pdevices)
-	res := device.ContainerDevices{}
+	klog.Infof("pod annotation decode vaule is %+v", pdevices)
+	res := util.ContainerDevices{}
 
 	pd, ok := pdevices[dtype]
 	if !ok {
@@ -70,11 +63,11 @@ func GetNextDeviceRequest(dtype string, p corev1.Pod) (corev1.Container, device.
 }
 
 func EraseNextDeviceTypeFromAnnotation(dtype string, p corev1.Pod) error {
-	pdevices, err := device.DecodePodDevices(device.InRequestDevices, p.Annotations)
+	pdevices, err := util.DecodePodDevices(util.InRequestDevices, p.Annotations)
 	if err != nil {
 		return err
 	}
-	res := device.PodSingleDevice{}
+	res := util.PodSingleDevice{}
 	pd, ok := pdevices[dtype]
 	if !ok {
 		return errors.New("erase device annotation not found")
@@ -86,7 +79,7 @@ func EraseNextDeviceTypeFromAnnotation(dtype string, p corev1.Pod) error {
 		} else {
 			if len(val) > 0 {
 				found = true
-				res = append(res, device.ContainerDevices{})
+				res = append(res, util.ContainerDevices{})
 			} else {
 				res = append(res, val)
 			}
@@ -94,16 +87,12 @@ func EraseNextDeviceTypeFromAnnotation(dtype string, p corev1.Pod) error {
 	}
 	klog.Infoln("After erase res=", res)
 	newannos := make(map[string]string)
-	newannos[device.InRequestDevices[dtype]] = device.EncodePodSingleDevice(res)
+	newannos[util.InRequestDevices[dtype]] = util.EncodePodSingleDevice(res)
 	return util.PatchPodAnnotations(&p, newannos)
 }
 
 func GetIndexAndTypeFromUUID(uuid string) (string, int) {
-	defer nvml.Shutdown()
-	if nvret := nvml.Init(); nvret != nvml.SUCCESS {
-		klog.Errorln("nvml Init err: ", nvret)
-		panic(0)
-	}
+	nvml.Init()
 	originuuid := strings.Split(uuid, "[")[0]
 	ndev, ret := nvml.DeviceGetHandleByUUID(originuuid)
 	if ret != nvml.SUCCESS {
@@ -125,7 +114,7 @@ func GetIndexAndTypeFromUUID(uuid string) (string, int) {
 
 func GetMigUUIDFromSmiOutput(output string, uuid string, idx int) string {
 	migmode := false
-	for val := range strings.SplitSeq(output, "\n") {
+	for _, val := range strings.Split(output, "\n") {
 		if !strings.Contains(val, "MIG") && strings.Contains(val, uuid) {
 			migmode = true
 			continue
@@ -156,11 +145,7 @@ func GetMigUUIDFromSmiOutput(output string, uuid string, idx int) string {
 }
 
 func GetMigUUIDFromIndex(uuid string, idx int) string {
-	defer nvml.Shutdown()
-	if nvret := nvml.Init(); nvret != nvml.SUCCESS {
-		klog.Errorln("nvml Init err: ", nvret)
-		panic(0)
-	}
+	nvml.Init()
 	originuuid := strings.Split(uuid, "[")[0]
 	ndev, ret := nvml.DeviceGetHandleByUUID(originuuid)
 	if ret != nvml.SUCCESS {
@@ -190,123 +175,16 @@ func GetMigUUIDFromIndex(uuid string, idx int) string {
 	return res
 }
 
-func GetMigGpuInstanceIdFromIndex(uuid string, idx int) (int, error) {
-	if nvret := nvml.Init(); nvret != nvml.SUCCESS {
-		klog.Errorln("nvml Init err: ", nvret)
-		return 0, fmt.Errorf("nvml Init err: %s", nvml.ErrorString(nvret))
-	}
-	originuuid := strings.Split(uuid, "[")[0]
-	ndev, ret := nvml.DeviceGetHandleByUUID(originuuid)
-	if ret != nvml.SUCCESS {
-		klog.Error(`nvml get device uuid error ret=`, ret)
-		return 0, fmt.Errorf("nvml get device uuid error ret=%d", ret)
-	}
-	migdev, ret := nvml.DeviceGetMigDeviceHandleByIndex(ndev, idx)
-	if ret != nvml.SUCCESS {
-		klog.Error(`nvml get mig device handle error ret=`, ret)
-		return 0, fmt.Errorf("nvml get mig device handle error ret=%d", ret)
-	}
-	res, ret := migdev.GetGpuInstanceId()
-	if ret != nvml.SUCCESS {
-		klog.Error(`nvml get gpu instance id error ret=`, ret)
-		return 0, fmt.Errorf("nvml get gpu instance id error ret=%d", ret)
-	}
-	return res, nil
-}
-
-func GetDeviceNums() (int, error) {
-	defer nvml.Shutdown()
-	if nvret := nvml.Init(); nvret != nvml.SUCCESS {
-		klog.Errorln("nvml Init err: ", nvret)
-		return 0, fmt.Errorf("nvml Init err: %s", nvml.ErrorString(nvret))
-	}
+func GetDeviceNums() int {
+	nvml.Init()
 	count, ret := nvml.DeviceGetCount()
 	if ret != nvml.SUCCESS {
 		klog.Error(`nvml get count error ret=`, ret)
-		return 0, fmt.Errorf("nvml get count error ret: %s", nvml.ErrorString(ret))
 	}
-	return count, nil
-}
-
-func GetDeviceNames() ([]string, error) {
-	names := []string{}
-	defer nvml.Shutdown()
-	if nvret := nvml.Init(); nvret != nvml.SUCCESS {
-		klog.Errorln("nvml Init err: ", nvret)
-		return names, fmt.Errorf("nvml Init err: %s", nvml.ErrorString(nvret))
-	}
-	count, ret := nvml.DeviceGetCount()
-	if ret != nvml.SUCCESS {
-		klog.Error(`nvml get count error ret=`, ret)
-		return names, fmt.Errorf("nvml get count error ret: %s", nvml.ErrorString(ret))
-	}
-	for i := 0; i < count; i++ {
-		dev, ret := nvml.DeviceGetHandleByIndex(i)
-		if ret != nvml.SUCCESS {
-			klog.Error(`nvml get device error ret=`, ret)
-			return names, fmt.Errorf("nvml get device error ret: %s", nvml.ErrorString(ret))
-		}
-		name, ret := dev.GetName()
-		if ret != nvml.SUCCESS {
-			klog.Error(`nvml get name error ret=`, ret)
-			return names, fmt.Errorf("nvml get name error ret: %s", nvml.ErrorString(ret))
-		}
-		names = append(names, name)
-	}
-	return names, nil
-}
-
-func (nv *NvidiaDevicePlugin) DisableOtherNVMLOperation() {
-	// Create MIG apply lock file
-	if err := CreateMigApplyLock(); err != nil {
-		// If the lock file creation fails, it is highly likely that the mig apply will be failed, so the plugin should terminate.
-		klog.Fatalf("Failed to create MIG apply lock: %v", err)
-		return
-	}
-
-	nv.disableHealthChecks <- true
-	nv.disableWatchAndRegister <- true
-	//wait for disableHealthChecks to be closed,signal must be true or wait forever
-	var ackHealthCheck bool
-	var ackWatchAndRegister bool
-	for {
-		select {
-		case ackDisableHealthChecksSignal := <-nv.ackDisableHealthChecks:
-			if ackDisableHealthChecksSignal {
-				ackHealthCheck = true
-			} else {
-				continue
-			}
-		case ackWatchAndRegisterSignal := <-nv.ackDisableWatchAndRegister:
-			if ackWatchAndRegisterSignal {
-				ackWatchAndRegister = true
-			} else {
-				continue
-			}
-		}
-		if ackHealthCheck && ackWatchAndRegister {
-			break
-		}
-	}
-}
-
-func (nv *NvidiaDevicePlugin) EnableOtherNVMLOperation() {
-	// Remove MIG apply lock file
-	if err := RemoveMigApplyLock(); err != nil {
-		klog.Errorf("Failed to remove MIG apply lock: %v", err)
-	}
-
-	nv.disableHealthChecks <- false
-	nv.disableWatchAndRegister <- false
+	return count
 }
 
 func (nv *NvidiaDevicePlugin) ApplyMigTemplate() {
-	nv.applyMutex.Lock()
-	nv.DisableOtherNVMLOperation()
-	defer func() {
-		nv.EnableOtherNVMLOperation()
-		nv.applyMutex.Unlock()
-	}()
 	data, err := yaml.Marshal(nv.migCurrent)
 	if err != nil {
 		klog.Error("marshal failed", err.Error())
@@ -319,13 +197,13 @@ func (nv *NvidiaDevicePlugin) ApplyMigTemplate() {
 	cmd.Stderr = &stderr
 	err = cmd.Run()
 	if err != nil {
-		klog.Fatalf("nvidia-mig-parted failed with %s,reason:%s\n", err, stderr.String())
+		klog.Fatalf("nvidia-mig-parted failed with %s\n", err)
 	}
 	outStr := stdout.String()
 	klog.Infoln("Mig apply", outStr)
 }
 
-func (nv *NvidiaDevicePlugin) GenerateMigTemplate(devtype string, devindex int, val device.ContainerDevice) (int, bool) {
+func (nv *NvidiaDevicePlugin) GenerateMigTemplate(devtype string, devindex int, val util.ContainerDevice) (int, bool) {
 	needsreset := false
 	position := -1 // Initialize to an invalid position
 
@@ -333,7 +211,7 @@ func (nv *NvidiaDevicePlugin) GenerateMigTemplate(devtype string, devindex int, 
 		if containsModel(devtype, migTemplate.Models) {
 			klog.InfoS("type found", "Type", devtype, "Models", strings.Join(migTemplate.Models, ", "))
 
-			templateIdx, pos, err := device.ExtractMigTemplatesFromUUID(val.UUID)
+			templateIdx, pos, err := util.ExtractMigTemplatesFromUUID(val.UUID)
 			if err != nil {
 				klog.ErrorS(err, "failed to extract template index from UUID", "UUID", val.UUID)
 				return -1, false
@@ -401,23 +279,7 @@ func containsDevice(target int, devices []int32) bool {
 	return false
 }
 
-// Helper function to deepcopy new mig spec
-func deepCopyMigConfig(src nvidia.MigConfigSpec) nvidia.MigConfigSpec {
-	dst := src
-	if src.Devices != nil {
-		dst.Devices = make([]int32, len(src.Devices))
-		copy(dst.Devices, src.Devices)
-	}
-	if src.MigDevices != nil {
-		dst.MigDevices = make(map[string]int32)
-		for k, v := range src.MigDevices {
-			dst.MigDevices[k] = v
-		}
-	}
-	return dst
-}
-
-func (nv *NvidiaDevicePlugin) GetContainerDeviceStrArray(c device.ContainerDevices) []string {
+func (nv *NvidiaDevicePlugin) GetContainerDeviceStrArray(c util.ContainerDevices) []string {
 	tmp := []string{}
 	needsreset := false
 	position := 0
@@ -435,42 +297,4 @@ func (nv *NvidiaDevicePlugin) GetContainerDeviceStrArray(c device.ContainerDevic
 	}
 	klog.V(3).Infoln("mig current=", nv.migCurrent, ":", needsreset, "position=", position, "uuid lists", tmp)
 	return tmp
-}
-
-func PodAllocationTrySuccess(nodeName string, devName string, lockName string, pod *corev1.Pod) {
-	refreshed, err := client.GetClient().CoreV1().Pods(pod.Namespace).Get(context.Background(), pod.Name, metav1.GetOptions{})
-	if err != nil {
-		klog.Errorf("Error getting pod %s/%s: %v", pod.Namespace, pod.Name, err)
-		return
-	}
-	annos := refreshed.Annotations[device.InRequestDevices[devName]]
-	klog.Infof("Trying allocation success: %s", annos)
-	for _, val := range device.DevicesToHandle {
-		if strings.Contains(annos, val) {
-			return
-		}
-	}
-	klog.Infof("All devices allocate success, releasing lock")
-	PodAllocationSuccess(nodeName, pod, lockName)
-}
-
-func PodAllocationSuccess(nodeName string, pod *corev1.Pod, lockName string) {
-	klog.Infof("Pod allocation successful for pod %s/%s on node %s", pod.Namespace, pod.Name, nodeName)
-	updatePodAnnotationsAndReleaseLock(nodeName, pod, lockName, util.DeviceBindSuccess)
-}
-
-func updatePodAnnotationsAndReleaseLock(nodeName string, pod *corev1.Pod, lockName string, deviceBindPhase string) {
-	newAnnos := map[string]string{util.DeviceBindPhase: deviceBindPhase}
-	if err := util.PatchPodAnnotations(pod, newAnnos); err != nil {
-		klog.Errorf("Failed to patch pod annotations for pod %s/%s: %v", pod.Namespace, pod.Name, err)
-		return
-	}
-	if err := nodelock.ReleaseNodeLock(nodeName, lockName, pod, false); err != nil {
-		klog.Errorf("Failed to release node lock for node %s and lock %s: %v", nodeName, lockName, err)
-	}
-}
-
-func PodAllocationFailed(nodeName string, pod *corev1.Pod, lockName string) {
-	klog.Infof("Pod allocation failed for pod %s/%s on node %s", pod.Namespace, pod.Name, nodeName)
-	updatePodAnnotationsAndReleaseLock(nodeName, pod, lockName, util.DeviceBindFailed)
 }

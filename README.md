@@ -1,4 +1,4 @@
-English version | [中文版](README_cn.md) | [日本語版](README_ja.md)
+English version | [中文版](README_cn.md)
 
 <img src="imgs/hami-horizontal-colordark.png" width="600px">
 
@@ -9,10 +9,11 @@ English version | [中文版](README_cn.md) | [日本語版](README_ja.md)
 [![Go Report Card](https://goreportcard.com/badge/github.com/Project-HAMi/HAMi)](https://goreportcard.com/report/github.com/Project-HAMi/HAMi)
 [![codecov](https://codecov.io/gh/Project-HAMi/HAMi/branch/master/graph/badge.svg?token=ROM8CMPXZ6)](https://codecov.io/gh/Project-HAMi/HAMi)
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FProject-HAMi%2FHAMi.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2FProject-HAMi%2FHAMi?ref=badge_shield)
-[![docker pulls](https://img.shields.io/docker/pulls/projecthami/hami.svg)](https://hub.docker.com/r/projecthami/hami)
+[![docker pulls](https://img.shields.io/docker/pulls/4pdosc/k8s-vgpu.svg)](https://hub.docker.com/r/4pdosc/k8s-vgpu)
+[![slack](https://img.shields.io/badge/Slack-Join%20Slack-blue)](https://cloud-native.slack.com/archives/C07T10BU4R2)
+[![discuss](https://img.shields.io/badge/Discuss-Ask%20Questions-blue)](https://github.com/Project-HAMi/HAMi/discussions)
+[![website](https://img.shields.io/badge/website-blue)](http://project-hami.io)
 [![Contact Me](https://img.shields.io/badge/Contact%20Me-blue)](https://github.com/Project-HAMi/HAMi#contact)
-[![discord](https://img.shields.io/badge/discord-5865F2?style=for-the-badge&logo=discord)](https://discord.gg/Amhy7XmbNq)
-[![website](https://img.shields.io/badge/website-green?style=for-the-badge&logo=readthedocs)](http://project-hami.io)
 
 ## Project-HAMi: Heterogeneous AI Computing Virtualization Middleware
 
@@ -46,14 +47,16 @@ HAMi provides device virtualization for several heterogeneous devices including 
 ### Device Resources Isolation
 
 A simple demonstration of device isolation:
-A task with the following resources will see 3000M device memory inside container:
+A task with the following resources:
 
-```yaml
+```
       resources:
         limits:
           nvidia.com/gpu: 1 # declare how many physical GPUs the pod needs
           nvidia.com/gpumem: 3000 # identifies 3G GPU memory each physical GPU allocates to the pod
 ```
+
+will see 3G device memory inside container
 
 ![img](./imgs/hard_limit.jpg)
 
@@ -63,13 +66,13 @@ A task with the following resources will see 3000M device memory inside containe
 
 ### Supported devices
 
-[NVIDIA GPU](https://github.com/Project-HAMi/HAMi#preparing-your-gpu-nodes)   
-[Cambricon MLU](docs/cambricon-mlu-support.md)   
-[HYGON DCU](docs/hygon-dcu-support.md)   
-[Iluvatar CoreX GPU](docs/iluvatar-gpu-support.md)   
-[Moore Threads GPU](docs/mthreads-support.md)   
-[HUAWEI Ascend NPU](https://github.com/Project-HAMi/ascend-device-plugin/blob/main/README.md)   
-[MetaX GPU](docs/metax-support.md)   
+[![nvidia GPU](https://img.shields.io/badge/Nvidia-GPU-blue)](https://github.com/Project-HAMi/HAMi#preparing-your-gpu-nodes)
+[![cambricon MLU](https://img.shields.io/badge/Cambricon-Mlu-blue)](docs/cambricon-mlu-support.md)
+[![hygon DCU](https://img.shields.io/badge/Hygon-DCU-blue)](docs/hygon-dcu-support.md)
+[![iluvatar GPU](https://img.shields.io/badge/Iluvatar-GPU-blue)](docs/iluvatar-gpu-support.md)
+[![mthreads GPU](https://img.shields.io/badge/Mthreads-GPU-blue)](docs/mthreads-support.md)
+[![ascend NPU](https://img.shields.io/badge/Ascend-NPU-blue)](https://github.com/Project-HAMi/ascend-device-plugin/blob/main/README.md)
+[![metax GPU](https://img.shields.io/badge/metax-GPU-blue)](docs/metax-support.md)
 
 ## Architect
 
@@ -91,7 +94,7 @@ The list of prerequisites for running the NVIDIA device plugin is described belo
 - NVIDIA drivers >= 440
 - nvidia-docker version > 2.0
 - default runtime configured as nvidia for containerd/docker/cri-o container runtime
-- Kubernetes version >= 1.18
+- Kubernetes version >= 1.16
 - glibc >= 2.17 & glibc < 2.30
 - kernel version >= 3.10
 - helm > 3.0
@@ -113,7 +116,7 @@ helm repo add hami-charts https://project-hami.github.io/HAMi/
 Use the following command for deployment:
 
 ```
-helm install hami hami-charts/hami -n kube-system
+helm install hami hami-charts/hami  -n kube-system
 ```
 
 Customize your installation by adjusting the [configs](docs/config.md).
@@ -124,7 +127,7 @@ Verify your installation using the following command:
 kubectl get pods -n kube-system
 ```
 
-If both `hami-device-plugin` (formerly known as `vgpu-device-plugin`)  and `hami-scheduler` (formerly known as `vgpu-scheduler`)  pods are in the *Running* state, your installation is successful. You can try examples [here](examples/nvidia/default_use.yaml) 
+If both `vgpu-device-plugin` and `vgpu-scheduler` pods are in the *Running* state, your installation is successful. You can try examples [here](examples/nvidia/default_use.yaml) 
 
 ### WebUI
 
@@ -171,6 +174,7 @@ If you have any questions, please feel free to reach out to us through the follo
   - [Meeting Link](https://meeting.tencent.com/dm/Ntiwq1BICD1P)
 - Email: refer to the [MAINTAINERS.md](MAINTAINERS.md) to find the email addresses of all maintainers. Feel free to contact them via email to report any issues or ask questions.
 - [mailing list](https://groups.google.com/forum/#!forum/hami-project)
+- [slack](https://cloud-native.slack.com/archives/C07T10BU4R2) | [Join](https://slack.cncf.io/)
 
 ## Talks and References
 

@@ -21,7 +21,7 @@ import (
 	"testing"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
+	"github.com/Project-HAMi/HAMi/pkg/util"
 
 	"gotest.tools/v3/assert"
 	corev1 "k8s.io/api/core/v1"
@@ -32,46 +32,46 @@ func Test_addNode_ListNodes(t *testing.T) {
 		name string
 		args struct {
 			nodeID   string
-			nodeInfo device.NodeInfo
+			nodeInfo util.NodeInfo
 		}
-		want map[string]*device.NodeInfo
+		want map[string]*util.NodeInfo
 		err  error
 	}{
 		{
 			name: "node info is empty",
 			args: struct {
 				nodeID   string
-				nodeInfo device.NodeInfo
+				nodeInfo util.NodeInfo
 			}{
 				nodeID:   "node-01",
-				nodeInfo: device.NodeInfo{},
+				nodeInfo: util.NodeInfo{},
 			},
 		},
 		{
-			name: "test valid info",
+			name: "test vaild info",
 			args: struct {
 				nodeID   string
-				nodeInfo device.NodeInfo
+				nodeInfo util.NodeInfo
 			}{
 				nodeID: "node-01",
-				nodeInfo: device.NodeInfo{
+				nodeInfo: util.NodeInfo{
 					ID:   "node-01",
 					Node: &corev1.Node{},
-					Devices: map[string][]device.DeviceInfo{
-						"vendor1": {{
+					Devices: []util.DeviceInfo{
+						{
 							ID: "node-01",
-						}},
+						},
 					},
 				},
 			},
-			want: map[string]*device.NodeInfo{
+			want: map[string]*util.NodeInfo{
 				"node-01": {
 					ID:   "test123",
 					Node: &corev1.Node{},
-					Devices: map[string][]device.DeviceInfo{
-						"vendor1": {{
+					Devices: []util.DeviceInfo{
+						{
 							ID: "node-01",
-						}},
+						},
 					},
 				},
 			},
@@ -81,66 +81,66 @@ func Test_addNode_ListNodes(t *testing.T) {
 			name: "test the different node id",
 			args: struct {
 				nodeID   string
-				nodeInfo device.NodeInfo
+				nodeInfo util.NodeInfo
 			}{
 				nodeID: "node-02",
-				nodeInfo: device.NodeInfo{
+				nodeInfo: util.NodeInfo{
 					ID:   "node-02",
 					Node: &corev1.Node{},
-					Devices: map[string][]device.DeviceInfo{
-						"vendor1": {{
+					Devices: []util.DeviceInfo{
+						{
 							ID:      "node-02",
 							Count:   int32(1),
 							Devcore: int32(1),
 							Devmem:  int32(2000),
-						}},
+						},
 					},
 				},
 			},
-			want: map[string]*device.NodeInfo{
+			want: map[string]*util.NodeInfo{
 				"node-01": {
 					ID:   "test123",
 					Node: &corev1.Node{},
-					Devices: map[string][]device.DeviceInfo{
-						"vendor1": {{
+					Devices: []util.DeviceInfo{
+						{
 							ID:      "GPU-0",
 							Count:   int32(1),
 							Devcore: int32(1),
 							Devmem:  int32(2000),
-						}},
+						},
 					},
 				},
 				"node-02": {
 					ID:   "node-02",
 					Node: &corev1.Node{},
-					Devices: map[string][]device.DeviceInfo{
-						"vendor1": {{
+					Devices: []util.DeviceInfo{
+						{
 							ID:      "node-02",
 							Count:   int32(1),
 							Devcore: int32(1),
 							Devmem:  int32(2000),
-						}},
+						},
 					},
 				},
 			},
 			err: nil,
 		},
 	}
-	config.InitDefaultDevices()
+	device.InitDefaultDevices()
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			m := nodeManager{
-				nodes: map[string]*device.NodeInfo{
+				nodes: map[string]*util.NodeInfo{
 					"node-01": {
 						ID:   "test123",
 						Node: &corev1.Node{},
-						Devices: map[string][]device.DeviceInfo{
-							"vendor1": {{
+						Devices: []util.DeviceInfo{
+							{
 								ID:      "GPU-0",
 								Count:   int32(1),
 								Devcore: int32(1),
 								Devmem:  int32(2000),
-							}},
+							},
 						},
 					},
 				},
@@ -160,28 +160,28 @@ func Test_GetNode(t *testing.T) {
 	tests := []struct {
 		name string
 		args string
-		want *device.NodeInfo
+		want *util.NodeInfo
 		err  error
 	}{
 		{
 			name: "node not found",
 			args: "node-1111",
-			want: &device.NodeInfo{},
+			want: &util.NodeInfo{},
 			err:  fmt.Errorf("node %v not found", "node-111"),
 		},
 		{
-			name: "test valid info",
+			name: "test vaild info",
 			args: "node-04",
-			want: &device.NodeInfo{
+			want: &util.NodeInfo{
 				ID:   "node-04",
 				Node: &corev1.Node{},
-				Devices: map[string][]device.DeviceInfo{
-					"vendor1": {{
+				Devices: []util.DeviceInfo{
+					{
 						ID:      "GPU-0",
 						Count:   int32(1),
 						Devcore: int32(1),
 						Devmem:  int32(2000),
-					}},
+					},
 				},
 			},
 			err: nil,
@@ -189,18 +189,20 @@ func Test_GetNode(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			m := nodeManager{
-				nodes: map[string]*device.NodeInfo{
+			m := nodeManager{}
+			m.init()
+			m = nodeManager{
+				nodes: map[string]*util.NodeInfo{
 					"node-04": {
 						ID:   "node-04",
 						Node: &corev1.Node{},
-						Devices: map[string][]device.DeviceInfo{
-							"vendor1": {{
+						Devices: []util.DeviceInfo{
+							{
 								ID:      "GPU-0",
 								Count:   int32(1),
 								Devcore: int32(1),
 								Devmem:  int32(2000),
-							}},
+							},
 						},
 					},
 				},
@@ -213,11 +215,12 @@ func Test_GetNode(t *testing.T) {
 	}
 }
 
-func Test_rmNodeDevices(t *testing.T) {
+func Test_rmNodeDevice(t *testing.T) {
 	tests := []struct {
 		name string
 		args struct {
 			nodeID       string
+			nodeInfo     *util.NodeInfo
 			deviceVendor string
 		}
 	}{
@@ -225,6 +228,7 @@ func Test_rmNodeDevices(t *testing.T) {
 			name: "no device",
 			args: struct {
 				nodeID       string
+				nodeInfo     *util.NodeInfo
 				deviceVendor string
 			}{
 				nodeID: "node-06",
@@ -234,9 +238,22 @@ func Test_rmNodeDevices(t *testing.T) {
 			name: "exist device info",
 			args: struct {
 				nodeID       string
+				nodeInfo     *util.NodeInfo
 				deviceVendor string
 			}{
-				nodeID:       "node-05",
+				nodeID: "node-05",
+				nodeInfo: &util.NodeInfo{
+					ID:   "node-05",
+					Node: &corev1.Node{},
+					Devices: []util.DeviceInfo{
+						{
+							ID:      "GPU-0",
+							Count:   int32(1),
+							Devcore: int32(1),
+							Devmem:  int32(2000),
+						},
+					},
+				},
 				deviceVendor: "NVIDIA",
 			},
 		},
@@ -244,9 +261,22 @@ func Test_rmNodeDevices(t *testing.T) {
 			name: "the different devicevendor",
 			args: struct {
 				nodeID       string
+				nodeInfo     *util.NodeInfo
 				deviceVendor string
 			}{
-				nodeID:       "node-07",
+				nodeID: "node-07",
+				nodeInfo: &util.NodeInfo{
+					ID:   "node-07",
+					Node: &corev1.Node{},
+					Devices: []util.DeviceInfo{
+						{
+							ID:      "GPU-0",
+							Count:   int32(1),
+							Devcore: int32(1),
+							Devmem:  int32(2000),
+						},
+					},
+				},
 				deviceVendor: "NVIDIA",
 			},
 		},
@@ -254,9 +284,28 @@ func Test_rmNodeDevices(t *testing.T) {
 			name: "the same of device id no less than one",
 			args: struct {
 				nodeID       string
+				nodeInfo     *util.NodeInfo
 				deviceVendor string
 			}{
-				nodeID:       "node-08",
+				nodeID: "node-08",
+				nodeInfo: &util.NodeInfo{
+					ID:   "node-08",
+					Node: &corev1.Node{},
+					Devices: []util.DeviceInfo{
+						{
+							ID:      "GPU-2",
+							Count:   int32(1),
+							Devcore: int32(1),
+							Devmem:  int32(2000),
+						},
+						{
+							ID:      "GPU-1",
+							Count:   int32(1),
+							Devcore: int32(1),
+							Devmem:  int32(2000),
+						},
+					},
+				},
 				deviceVendor: "NVIDIA",
 			},
 		},
@@ -264,61 +313,61 @@ func Test_rmNodeDevices(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			m := nodeManager{
-				nodes: map[string]*device.NodeInfo{
+				nodes: map[string]*util.NodeInfo{
 					"node-05": {
 						ID:   "node-05",
 						Node: &corev1.Node{},
-						Devices: map[string][]device.DeviceInfo{
-							"NVIDIA": {{
-								ID:           "GPU-0",
-								Count:        int32(1),
-								Devcore:      int32(1),
-								Devmem:       int32(2000),
-								DeviceVendor: "NVIDIA",
-							}},
-						},
-					},
-					"node-06": {
-						ID:      "node-06",
-						Node:    &corev1.Node{},
-						Devices: map[string][]device.DeviceInfo{},
-					},
-					"node-07": {
-						ID:   "node-17",
-						Node: &corev1.Node{},
-						Devices: map[string][]device.DeviceInfo{
-							"test1": {{
-								ID:           "GPU-0",
-								Count:        int32(1),
-								Devcore:      int32(1),
-								Devmem:       int32(2000),
-								DeviceVendor: "test",
-							}},
-						},
-					},
-					"node-08": {
-						ID:   "node-08",
-						Node: &corev1.Node{},
-						Devices: map[string][]device.DeviceInfo{
-							"NVIDIA": {{
+						Devices: []util.DeviceInfo{
+							{
 								ID:           "GPU-0",
 								Count:        int32(1),
 								Devcore:      int32(1),
 								Devmem:       int32(2000),
 								DeviceVendor: "NVIDIA",
 							},
-								{
-									ID:           "GPU-0",
-									Count:        int32(1),
-									Devcore:      int32(1),
-									Devmem:       int32(2000),
-									DeviceVendor: "NVIDIA",
-								}},
+						},
+					},
+					"node-06": {
+						ID:      "node-06",
+						Node:    &corev1.Node{},
+						Devices: []util.DeviceInfo{},
+					},
+					"node-07": {
+						ID:   "node-17",
+						Node: &corev1.Node{},
+						Devices: []util.DeviceInfo{
+							{
+								ID:           "GPU-0",
+								Count:        int32(1),
+								Devcore:      int32(1),
+								Devmem:       int32(2000),
+								DeviceVendor: "test",
+							},
+						},
+					},
+					"node-08": {
+						ID:   "node-08",
+						Node: &corev1.Node{},
+						Devices: []util.DeviceInfo{
+							{
+								ID:           "GPU-0",
+								Count:        int32(1),
+								Devcore:      int32(1),
+								Devmem:       int32(2000),
+								DeviceVendor: "NVIDIA",
+							},
+							{
+								ID:           "GPU-0",
+								Count:        int32(1),
+								Devcore:      int32(1),
+								Devmem:       int32(2000),
+								DeviceVendor: "NVIDIA",
+							},
 						},
 					},
 				},
 			}
-			m.rmNodeDevices(test.args.nodeID, test.args.deviceVendor)
+			m.rmNodeDevice(test.args.nodeID, test.args.nodeInfo, test.args.deviceVendor)
 		})
 	}
 }

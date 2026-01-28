@@ -17,14 +17,13 @@ limitations under the License.
 package policy
 
 import (
-	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 
 	"k8s.io/klog/v2"
 )
 
 type DeviceListsScore struct {
-	Device *device.DeviceUsage
+	Device *util.DeviceUsage
 	// Score recode every device user/allocate score
 	Score float32
 }
@@ -56,7 +55,7 @@ func (l DeviceUsageList) Less(i, j int) bool {
 	return l.DeviceLists[i].Device.Numa < l.DeviceLists[j].Device.Numa
 }
 
-func (ds *DeviceListsScore) ComputeScore(requests device.ContainerDeviceRequests) {
+func (ds *DeviceListsScore) ComputeScore(requests util.ContainerDeviceRequests) {
 	request, core, mem := int32(0), int32(0), int32(0)
 	// Here we are required to use the same type device
 	for _, container := range requests {
@@ -73,6 +72,6 @@ func (ds *DeviceListsScore) ComputeScore(requests device.ContainerDeviceRequests
 	usedScore := float32(request+ds.Device.Used) / float32(ds.Device.Count)
 	coreScore := float32(core+ds.Device.Usedcores) / float32(ds.Device.Totalcore)
 	memScore := float32(mem+ds.Device.Usedmem) / float32(ds.Device.Totalmem)
-	ds.Score = float32(util.Weight) * (usedScore + coreScore + memScore)
+	ds.Score = float32(Weight) * (usedScore + coreScore + memScore)
 	klog.V(2).Infof("device %s computer score is %f", ds.Device.ID, ds.Score)
 }

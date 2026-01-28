@@ -20,18 +20,15 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v2"
 	"gotest.tools/v3/assert"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
@@ -43,11 +40,11 @@ func Test_InitDevices(t *testing.T) {
 		want         []*Devices
 	}{
 		{
-			name:         "test with valid configuration",
+			name:         "test with vaild configuration",
 			enableAscend: true,
 			args: []VNPUConfig{
 				{
-					ChipName:           "910A",
+					ChipName:           "910B",
 					CommonWord:         "Ascend910A",
 					ResourceName:       "huawei.com/Ascend910A",
 					ResourceMemoryName: "huawei.com/Ascend910A-memory",
@@ -78,7 +75,7 @@ func Test_InitDevices(t *testing.T) {
 			want: []*Devices{
 				{
 					config: VNPUConfig{
-						ChipName:           "910A",
+						ChipName:           "910B",
 						CommonWord:         "Ascend910A",
 						ResourceName:       "huawei.com/Ascend910A",
 						ResourceMemoryName: "huawei.com/Ascend910A-memory",
@@ -117,7 +114,7 @@ func Test_InitDevices(t *testing.T) {
 			enableAscend: false,
 			args: []VNPUConfig{
 				{
-					ChipName:           "910A",
+					ChipName:           "910B",
 					CommonWord:         "Ascend910A",
 					ResourceName:       "huawei.com/Ascend910A",
 					ResourceMemoryName: "huawei.com/Ascend910A-memory",
@@ -157,8 +154,8 @@ func Test_InitDevices(t *testing.T) {
 				for k, v := range devices {
 					assert.Equal(t, v, devices[k], "load ascend vnpu config %s: %v", devices[k].config.CommonWord, devices[k].config)
 				}
-				assert.Equal(t, "hami.io/Ascend910A-devices-to-allocate", device.InRequestDevices[test.args[0].CommonWord])
-				assert.Equal(t, "hami.io/Ascend910A-devices-allocated", device.SupportDevices[test.args[0].CommonWord])
+				assert.Equal(t, "hami.io/Ascend910A-devices-to-allocate", util.InRequestDevices[test.args[0].CommonWord])
+				assert.Equal(t, "hami.io/Ascend910A-devices-allocated", util.SupportDevices[test.args[0].CommonWord])
 				assert.Equal(t, test.want[0].handshakeAnno, util.HandshakeAnnos[test.args[0].CommonWord])
 			}
 		})
@@ -170,7 +167,7 @@ func Test_GetNodeDevices(t *testing.T) {
 	tests := []struct {
 		name string
 		args corev1.Node
-		want []*device.DeviceInfo
+		want []*util.DeviceInfo
 		err  error
 	}{
 		{
@@ -183,7 +180,7 @@ func Test_GetNodeDevices(t *testing.T) {
 					},
 				},
 			},
-			want: []*device.DeviceInfo{
+			want: []*util.DeviceInfo{
 				{
 					ID:      "GPU-0",
 					Count:   int32(4),
@@ -206,7 +203,7 @@ func Test_GetNodeDevices(t *testing.T) {
 					},
 				},
 			},
-			want: []*device.DeviceInfo{},
+			want: []*util.DeviceInfo{},
 			err:  errors.New("no device found on node"),
 		},
 		{
@@ -216,7 +213,7 @@ func Test_GetNodeDevices(t *testing.T) {
 					Name: "node-03",
 				},
 			},
-			want: []*device.DeviceInfo{},
+			want: []*util.DeviceInfo{},
 			err:  fmt.Errorf("annos not found"),
 		},
 		{
@@ -229,7 +226,7 @@ func Test_GetNodeDevices(t *testing.T) {
 					},
 				},
 			},
-			want: []*device.DeviceInfo{},
+			want: []*util.DeviceInfo{},
 			err:  fmt.Errorf("failed to unmarshal node devices"),
 		},
 	}
@@ -289,7 +286,7 @@ func Test_PatchAnnotations(t *testing.T) {
 		name string
 		args struct {
 			annoinput map[string]string
-			pd        device.PodDevices
+			pd        util.PodDevices
 		}
 		want map[string]string
 	}{
@@ -297,12 +294,12 @@ func Test_PatchAnnotations(t *testing.T) {
 			name: "exist device",
 			args: struct {
 				annoinput map[string]string
-				pd        device.PodDevices
+				pd        util.PodDevices
 			}{
 				annoinput: map[string]string{},
-				pd: device.PodDevices{
-					dev.config.CommonWord: device.PodSingleDevice{
-						[]device.ContainerDevice{
+				pd: util.PodDevices{
+					dev.config.CommonWord: util.PodSingleDevice{
+						[]util.ContainerDevice{
 							{
 								Idx:       0,
 								UUID:      "device-0",
@@ -315,8 +312,8 @@ func Test_PatchAnnotations(t *testing.T) {
 				},
 			},
 			want: map[string]string{
-				device.InRequestDevices[dev.config.CommonWord]: "device-0,Ascend,8738,1:;",
-				device.SupportDevices[dev.config.CommonWord]:   "device-0,Ascend,8738,1:;",
+				util.InRequestDevices[dev.config.CommonWord]: "device-0,Ascend,8738,1:;",
+				util.SupportDevices[dev.config.CommonWord]:   "device-0,Ascend,8738,1:;",
 				"predicate-time":        strconv.FormatInt(time.Now().Unix(), 10),
 				"huawei.com/Ascend910A": "[{\"UUID\":\"device-0\",\"temp\":\"vir08\"}]",
 			},
@@ -325,17 +322,17 @@ func Test_PatchAnnotations(t *testing.T) {
 			name: "no device",
 			args: struct {
 				annoinput map[string]string
-				pd        device.PodDevices
+				pd        util.PodDevices
 			}{
 				annoinput: map[string]string{},
-				pd:        device.PodDevices{},
+				pd:        util.PodDevices{},
 			},
 			want: map[string]string{},
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			result := dev.PatchAnnotations(&corev1.Pod{}, &test.args.annoinput, test.args.pd)
+			result := dev.PatchAnnotations(&test.args.annoinput, test.args.pd)
 
 			assert.Equal(t, len(test.want), len(result), "Expected length of result to match want")
 			for k, v := range test.want {
@@ -345,7 +342,7 @@ func Test_PatchAnnotations(t *testing.T) {
 	}
 }
 
-func Test_checkType(t *testing.T) {
+func Test_CheckType(t *testing.T) {
 	dev := Devices{
 		config: VNPUConfig{
 			CommonWord: "Ascend910A",
@@ -355,8 +352,8 @@ func Test_checkType(t *testing.T) {
 		name string
 		args struct {
 			annos map[string]string
-			d     device.DeviceUsage
-			n     device.ContainerDeviceRequest
+			d     util.DeviceUsage
+			n     util.ContainerDeviceRequest
 		}
 		want bool
 	}{
@@ -364,12 +361,12 @@ func Test_checkType(t *testing.T) {
 			name: "the same type",
 			args: struct {
 				annos map[string]string
-				d     device.DeviceUsage
-				n     device.ContainerDeviceRequest
+				d     util.DeviceUsage
+				n     util.ContainerDeviceRequest
 			}{
 				annos: map[string]string{},
-				d:     device.DeviceUsage{},
-				n: device.ContainerDeviceRequest{
+				d:     util.DeviceUsage{},
+				n: util.ContainerDeviceRequest{
 					Type: "Ascend910A",
 				},
 			},
@@ -379,12 +376,12 @@ func Test_checkType(t *testing.T) {
 			name: "the different type",
 			args: struct {
 				annos map[string]string
-				d     device.DeviceUsage
-				n     device.ContainerDeviceRequest
+				d     util.DeviceUsage
+				n     util.ContainerDeviceRequest
 			}{
 				annos: map[string]string{},
-				d:     device.DeviceUsage{},
-				n: device.ContainerDeviceRequest{
+				d:     util.DeviceUsage{},
+				n: util.ContainerDeviceRequest{
 					Type: "Ascend910B",
 				},
 			},
@@ -393,7 +390,100 @@ func Test_checkType(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, result, _ := dev.checkType(test.args.annos, test.args.d, test.args.n)
+			_, result, _ := dev.CheckType(test.args.annos, test.args.d, test.args.n)
+			assert.Equal(t, result, test.want)
+		})
+	}
+}
+
+func Test_CheckUUID(t *testing.T) {
+	dev := Devices{
+		useUUIDAnno:   "hami.io/use-Ascend910A-uuid",
+		noUseUUIDAnno: "hami.io/no-use-Ascend910A-uuid",
+	}
+	tests := []struct {
+		name string
+		args struct {
+			annos map[string]string
+			d     util.DeviceUsage
+		}
+		want bool
+	}{
+		{
+			name: "don't set GPUUseUUID,GPUNoUseUUID and annotation",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{},
+				d:     util.DeviceUsage{},
+			},
+			want: true,
+		},
+		{
+			name: "set GPUUseUUID,don't set GPUNoUseUUID,annotation and device match",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					dev.useUUIDAnno: "test123,111",
+				},
+				d: util.DeviceUsage{
+					ID: "test123",
+				},
+			},
+			want: true,
+		},
+		{
+			name: "don't set GPUUseUUID, set GPUNoUseUUID,annotation and device match",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					dev.noUseUUIDAnno: "test123,222",
+				},
+				d: util.DeviceUsage{
+					ID: "test123",
+				},
+			},
+			want: false,
+		},
+		{
+			name: "set GPUUseUUID, don't set GPUNoUseUUID,annotation and device not match",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					dev.useUUIDAnno: "test123,222",
+				},
+				d: util.DeviceUsage{
+					ID: "test456",
+				},
+			},
+			want: false,
+		},
+		{
+			name: "don't set GPUUseUUID, set GPUNoUseUUID,annotation and device not match",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					dev.noUseUUIDAnno: "test123,222",
+				},
+				d: util.DeviceUsage{
+					ID: "test456",
+				},
+			},
+			want: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := dev.CheckUUID(test.args.annos, test.args.d)
 			assert.Equal(t, result, test.want)
 		})
 	}
@@ -617,7 +707,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 	tests := []struct {
 		name string
 		args corev1.Container
-		want device.ContainerDeviceRequest
+		want util.ContainerDeviceRequest
 	}{
 		{
 			name: "don't set to limits and request",
@@ -627,7 +717,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 					Requests: corev1.ResourceList{},
 				},
 			},
-			want: device.ContainerDeviceRequest{},
+			want: util.ContainerDeviceRequest{},
 		},
 		{
 			name: "resourcename and resourcememoryname set to limits and request",
@@ -643,7 +733,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 					},
 				},
 			},
-			want: device.ContainerDeviceRequest{
+			want: util.ContainerDeviceRequest{
 				Nums:             int32(2),
 				Type:             "Ascend910A",
 				Memreq:           int32(8738),
@@ -663,7 +753,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 					},
 				},
 			},
-			want: device.ContainerDeviceRequest{
+			want: util.ContainerDeviceRequest{
 				Nums:             int32(2),
 				Type:             "Ascend910A",
 				Memreq:           int32(0),
@@ -704,150 +794,6 @@ func Test_GenerateResourceRequests(t *testing.T) {
 			}
 			result := dev.GenerateResourceRequests(&test.args)
 
-			assert.Equal(t, result, test.want)
-		})
-	}
-}
-
-func Test_GenerateResourceRequestsFactor(t *testing.T) {
-	req := corev1.Container{
-		Resources: corev1.ResourceRequirements{
-			Limits: corev1.ResourceList{
-				"huawei.com/Ascend910A":        resource.MustParse("1"),
-				"huawei.com/Ascend910A-memory": resource.MustParse("128"),
-			},
-			Requests: corev1.ResourceList{
-				"huawei.com/Ascend910A":        resource.MustParse("1"),
-				"huawei.com/Ascend910A-memory": resource.MustParse("128"),
-			},
-		},
-	}
-	tests := []struct {
-		name string
-		dev  Devices
-		want device.ContainerDeviceRequest
-	}{
-		{
-			name: "factor 10",
-			dev: Devices{
-				config: VNPUConfig{
-					CommonWord:         "Ascend910A",
-					ResourceName:       "huawei.com/Ascend910A",
-					ResourceMemoryName: "huawei.com/Ascend910A-memory",
-					MemoryAllocatable:  int64(32768),
-					MemoryCapacity:     int64(32768),
-					MemoryFactor:       int32(10),
-					Templates: []Template{
-						{
-							Name:   "vir02",
-							Memory: int64(2184),
-							AICore: int32(2),
-						}, {
-							Name:   "vir04",
-							Memory: int64(4369),
-							AICore: int32(4),
-						}, {
-							Name:   "vir08",
-							Memory: int64(8738),
-							AICore: int32(8),
-						}, {
-							Name:   "vir16",
-							Memory: int64(17476),
-							AICore: int32(16),
-						},
-					},
-				},
-			},
-			want: device.ContainerDeviceRequest{
-				Nums:             int32(1),
-				Type:             "Ascend910A",
-				Memreq:           int32(2184),
-				MemPercentagereq: int32(0),
-				Coresreq:         int32(0),
-			},
-		},
-		{
-			name: "factor 100",
-			dev: Devices{
-				config: VNPUConfig{
-					CommonWord:         "Ascend910A",
-					ResourceName:       "huawei.com/Ascend910A",
-					ResourceMemoryName: "huawei.com/Ascend910A-memory",
-					MemoryAllocatable:  int64(32768),
-					MemoryCapacity:     int64(32768),
-					MemoryFactor:       int32(100),
-					Templates: []Template{
-						{
-							Name:   "vir02",
-							Memory: int64(2184),
-							AICore: int32(2),
-						}, {
-							Name:   "vir04",
-							Memory: int64(4369),
-							AICore: int32(4),
-						}, {
-							Name:   "vir08",
-							Memory: int64(8738),
-							AICore: int32(8),
-						}, {
-							Name:   "vir16",
-							Memory: int64(17476),
-							AICore: int32(16),
-						},
-					},
-				},
-			},
-			want: device.ContainerDeviceRequest{
-				Nums:             int32(1),
-				Type:             "Ascend910A",
-				Memreq:           int32(17476),
-				MemPercentagereq: int32(0),
-				Coresreq:         int32(0),
-			},
-		},
-		{
-			name: "factor 0",
-			dev: Devices{
-				config: VNPUConfig{
-					CommonWord:         "Ascend910A",
-					ResourceName:       "huawei.com/Ascend910A",
-					ResourceMemoryName: "huawei.com/Ascend910A-memory",
-					MemoryAllocatable:  int64(32768),
-					MemoryCapacity:     int64(32768),
-					MemoryFactor:       int32(0),
-					Templates: []Template{
-						{
-							Name:   "vir02",
-							Memory: int64(2184),
-							AICore: int32(2),
-						}, {
-							Name:   "vir04",
-							Memory: int64(4369),
-							AICore: int32(4),
-						}, {
-							Name:   "vir08",
-							Memory: int64(8738),
-							AICore: int32(8),
-						}, {
-							Name:   "vir16",
-							Memory: int64(17476),
-							AICore: int32(16),
-						},
-					},
-				},
-			},
-			want: device.ContainerDeviceRequest{
-				Nums:             int32(1),
-				Type:             "Ascend910A",
-				Memreq:           int32(2184),
-				MemPercentagereq: int32(0),
-				Coresreq:         int32(0),
-			},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			result := test.dev.GenerateResourceRequests(&req)
 			assert.Equal(t, result, test.want)
 		})
 	}
@@ -928,663 +874,6 @@ func TestDevices_ReleaseNodeLock(t *testing.T) {
 				assert.Equal(t, err != nil, true)
 			} else {
 				assert.NilError(t, err)
-			}
-		})
-	}
-}
-
-func TestDevices_Fit(t *testing.T) {
-	configStr := `- chipName: 910A
-  commonWord: Ascend910A
-  resourceName: huawei.com/Ascend910A
-  resourceMemoryName: huawei.com/Ascend910A-memory
-  memoryAllocatable: 32768
-  memoryCapacity: 32768
-  aiCore: 30
-  templates:
-    - name: vir02
-      memory: 2184
-      aiCore: 2
-    - name: vir04
-      memory: 4369
-      aiCore: 4
-    - name: vir08
-      memory: 8738
-      aiCore: 8
-    - name: vir16
-      memory: 17476
-      aiCore: 16
-- chipName: 910B2
-  commonWord: Ascend910B2
-  resourceName: huawei.com/Ascend910B2
-  resourceMemoryName: huawei.com/Ascend910B2-memory
-  memoryAllocatable: 65536
-  memoryCapacity: 65536
-  aiCore: 24
-  aiCPU: 6
-  topologyPairs:
-    - 1,2,3,4,5,6,7
-    - 0,2,3,4,5,6,7
-    - 0,1,3,4,5,6,7
-    - 0,1,2,4,5,6,7
-    - 0,1,2,3,5,6,7
-    - 0,1,2,3,4,6,7
-    - 0,1,2,3,4,5,7
-    - 0,1,2,3,4,5,6
-  templates:
-    - name: vir03_1c_8g
-      memory: 8192
-      aiCore: 3
-      aiCPU: 1
-    - name: vir06_1c_16g
-      memory: 16384
-      aiCore: 6
-      aiCPU: 1
-    - name: vir12_3c_32g
-      memory: 32768
-      aiCore: 12
-      aiCPU: 3
-- chipName: 910B3
-  commonWord: Ascend910B3
-  resourceName: huawei.com/Ascend910B3
-  resourceMemoryName: huawei.com/Ascend910B3-memory
-  memoryAllocatable: 65536
-  memoryCapacity: 65536
-  aiCore: 20
-  aiCPU: 7
-  topologyPairs:
-    - 1,2,3,4,5,6,7
-    - 0,2,3,4,5,6,7
-    - 0,1,3,4,5,6,7
-    - 0,1,2,4,5,6,7
-    - 0,1,2,3,5,6,7
-    - 0,1,2,3,4,6,7
-    - 0,1,2,3,4,5,7
-    - 0,1,2,3,4,5,6
-  templates:
-    - name: vir05_1c_16g
-      memory: 16384
-      aiCore: 5
-      aiCPU: 1
-    - name: vir10_3c_32g
-      memory: 32768
-      aiCore: 10
-      aiCPU: 3
-- chipName: 910B4
-  commonWord: Ascend910B4
-  resourceName: huawei.com/Ascend910B4
-  resourceMemoryName: huawei.com/Ascend910B4-memory
-  memoryAllocatable: 32768
-  memoryCapacity: 32768
-  aiCore: 20
-  aiCPU: 7
-  templates:
-    - name: vir05_1c_8g
-      memory: 8192
-      aiCore: 5
-      aiCPU: 1
-    - name: vir10_3c_16g
-      memory: 16384
-      aiCore: 10
-      aiCPU: 3
-- chipName: 910B4-1
-  commonWord: Ascend910B4
-  resourceName: huawei.com/Ascend910B4
-  resourceMemoryName: huawei.com/Ascend910B4-memory
-  memoryAllocatable: 65536
-  memoryCapacity: 65536
-  aiCore: 20
-  aiCPU: 7
-  templates:
-    - name: vir05_1c_8g
-      memory: 8192
-      aiCore: 5
-      aiCPU: 1
-    - name: vir10_3c_16g
-      memory: 16384
-      aiCore: 10
-      aiCPU: 3
-- chipName: 310P3
-  commonWord: Ascend310P
-  resourceName: huawei.com/Ascend310P
-  resourceMemoryName: huawei.com/Ascend310P-memory
-  memoryAllocatable: 21527
-  memoryCapacity: 24576
-  aiCore: 8
-  aiCPU: 7
-  templates:
-    - name: vir01
-      memory: 3072
-      aiCore: 1
-      aiCPU: 1
-    - name: vir02
-      memory: 6144
-      aiCore: 2
-      aiCPU: 2
-    - name: vir04
-      memory: 12288
-      aiCore: 4
-      aiCPU: 4
-`
-
-	var config []VNPUConfig
-	if err := yaml.Unmarshal([]byte(configStr), &config); err != nil {
-		t.Fatalf("failed to unmarshal config: %v", err)
-	}
-	enableAscend = true
-	devs := InitDevices(config)
-
-	tests := []struct {
-		name       string
-		devices    []*device.DeviceUsage
-		request    device.ContainerDeviceRequest
-		annos      map[string]string
-		wantFit    bool
-		wantLen    int
-		wantDevIDs []string
-		wantReason string
-	}{
-		{
-			name: "fit success",
-			devices: []*device.DeviceUsage{
-				{
-					ID:        "dev-0",
-					Index:     0,
-					Used:      0,
-					Count:     100,
-					Usedmem:   0,
-					Totalmem:  128,
-					Totalcore: 100,
-					Usedcores: 0,
-					Numa:      0,
-					Health:    true,
-				},
-				{
-					ID:        "dev-1",
-					Index:     0,
-					Used:      0,
-					Count:     100,
-					Usedmem:   0,
-					Totalmem:  128,
-					Totalcore: 100,
-					Usedcores: 0,
-					Numa:      0,
-					Health:    true,
-				},
-			},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           64,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-			},
-			annos:      map[string]string{},
-			wantFit:    true,
-			wantLen:    1,
-			wantDevIDs: []string{"dev-1"},
-			wantReason: "",
-		},
-		{
-			name: "fit fail: memory not enough",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  128,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardInsufficientMemory",
-		},
-		{
-			name: "fit fail: core not enough",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1024,
-				Totalcore: 100,
-				Usedcores: 100,
-				Numa:      0,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardInsufficientCore",
-		},
-		{
-			name: "fit fail: type mismatch",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  128,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Type:             "OtherType",
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardTypeMismatch",
-		},
-		{
-			name: "fit fail: user assign use uuid mismatch",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-1",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             2,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-			},
-			annos:      map[string]string{"hami.io/use-Ascend910B2-uuid": "dev-0"},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardUuidMismatch",
-		},
-		{
-			name: "fit fail: user assign no use uuid match",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             2,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-			},
-			annos:      map[string]string{"hami.io/no-use-Ascend910B2-uuid": "dev-0"},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardUuidMismatch",
-		},
-		{
-			name: "fit fail: card overused",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      100,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardTimeSlicingExhausted",
-		},
-		{
-			name: "fit success: but core limit can't exceed 100",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         120,
-			},
-			annos:      map[string]string{},
-			wantFit:    true,
-			wantLen:    1,
-			wantDevIDs: []string{"dev-0"},
-			wantReason: "",
-		},
-		{
-			name: "fit fail:  card exclusively",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         100,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 ExclusiveDeviceAllocateConflict",
-		},
-		{
-			name: "fit fail:  CardComputeUnitsExhausted",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 100,
-				Numa:      0,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         0,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardComputeUnitsExhausted",
-		},
-		{
-			name: "fit fail:  AllocatedCardsInsufficientRequest",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 10,
-				Numa:      0,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             2,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         20,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 AllocatedCardsInsufficientRequest",
-		},
-		{
-			name: "fit success:  memory percentage",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 10,
-				Numa:      0,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           0,
-				MemPercentagereq: 10,
-				Coresreq:         20,
-			},
-			annos:      map[string]string{},
-			wantFit:    true,
-			wantLen:    1,
-			wantDevIDs: []string{"dev-0"},
-			wantReason: "",
-		},
-		{
-			name: "fit success. schedule by NetworkID",
-			devices: []*device.DeviceUsage{
-				{
-					ID:         "dev-0",
-					Index:      0,
-					Used:       0,
-					Count:      100,
-					Usedmem:    0,
-					Totalmem:   128,
-					Totalcore:  100,
-					Usedcores:  0,
-					Numa:       0,
-					Health:     true,
-					CustomInfo: map[string]any{"NetworkID": float64(0)},
-				},
-				{
-					ID:         "dev-1",
-					Index:      0,
-					Used:       0,
-					Count:      100,
-					Usedmem:    0,
-					Totalmem:   128,
-					Totalcore:  100,
-					Usedcores:  0,
-					Numa:       0,
-					Health:     true,
-					CustomInfo: map[string]any{"NetworkID": float64(1)},
-				},
-				{
-					ID:         "dev-2",
-					Index:      0,
-					Used:       0,
-					Count:      100,
-					Usedmem:    0,
-					Totalmem:   128,
-					Totalcore:  100,
-					Usedcores:  0,
-					Numa:       0,
-					Health:     true,
-					CustomInfo: map[string]any{"NetworkID": float64(1)},
-				},
-			},
-			request: device.ContainerDeviceRequest{
-				Nums:             2,
-				Memreq:           64,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-			},
-			annos:      map[string]string{},
-			wantFit:    true,
-			wantLen:    2,
-			wantDevIDs: []string{"dev-2", "dev-1"},
-			wantReason: "",
-		},
-	}
-
-	for _, dev := range devs {
-		for _, test := range tests {
-			if !strings.Contains(test.name, "type mismatch") {
-				test.request.Type = dev.config.CommonWord
-			}
-			if strings.Contains(test.name, "user assign use uuid mismatch") {
-				test.annos["hami.io/use-"+dev.config.CommonWord+"-uuid"] = "dev-0"
-			}
-			if strings.Contains(test.name, "user assign no use uuid match") {
-				test.annos["hami.io/no-use-"+dev.config.CommonWord+"-uuid"] = "dev-0"
-			}
-			for _, d := range test.devices {
-				d.Type = dev.config.CommonWord
-			}
-
-			t.Run(fmt.Sprintf("%s:%s", dev.config.CommonWord, test.name), func(t *testing.T) {
-				allocated := &device.PodDevices{}
-				pod := &corev1.Pod{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: test.annos,
-					},
-				}
-				nodeInfo := &device.NodeInfo{
-					ID: "node1",
-					Devices: map[string][]device.DeviceInfo{
-						dev.config.CommonWord: {
-							{
-								ID:         "dev-0",
-								Index:      0,
-								Health:     true,
-								CustomInfo: map[string]any{"NetworkID": float64(0)},
-							},
-							{
-								ID:         "dev-1",
-								Index:      0,
-								Numa:       0,
-								Health:     true,
-								CustomInfo: map[string]any{"NetworkID": float64(1)},
-							},
-							{
-								ID:         "dev-2",
-								Index:      0,
-								Health:     true,
-								CustomInfo: map[string]any{"NetworkID": float64(1)},
-							},
-						},
-					},
-				}
-				fit, result, reason := dev.Fit(test.devices, test.request, pod, nodeInfo, allocated)
-				if fit != test.wantFit {
-					t.Errorf("Fit: got %v, want %v", fit, test.wantFit)
-				}
-				if test.wantFit {
-					if len(result[dev.config.CommonWord]) != test.wantLen {
-						t.Errorf("expected len: %d, got len %d", test.wantLen, len(result[dev.config.CommonWord]))
-					}
-					for idx, id := range test.wantDevIDs {
-						if id != result[dev.config.CommonWord][idx].UUID {
-							t.Errorf("expected device id: %s, got device id %s", id, result[dev.config.CommonWord][idx].UUID)
-						}
-					}
-				}
-
-				if reason != test.wantReason {
-					t.Errorf("expected reason: %s, got reason: %s", test.wantReason, reason)
-				}
-			})
-		}
-	}
-}
-
-func TestDevices_AddResourceUsage(t *testing.T) {
-	tests := []struct {
-		name        string
-		deviceUsage *device.DeviceUsage
-		ctr         *device.ContainerDevice
-		wantErr     bool
-		wantUsage   *device.DeviceUsage
-	}{
-		{
-			name: "test add resource usage",
-			deviceUsage: &device.DeviceUsage{
-				ID:        "dev-0",
-				Used:      0,
-				Usedcores: 15,
-				Usedmem:   2000,
-			},
-			ctr: &device.ContainerDevice{
-				UUID:      "dev-0",
-				Usedcores: 50,
-				Usedmem:   1024,
-			},
-			wantUsage: &device.DeviceUsage{
-				ID:        "dev-0",
-				Used:      1,
-				Usedcores: 65,
-				Usedmem:   3024,
-			},
-			wantErr: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dev := &Devices{}
-			if err := dev.AddResourceUsage(&corev1.Pod{}, tt.deviceUsage, tt.ctr); (err != nil) != tt.wantErr {
-				t.Errorf("AddResourceUsage() error=%v, wantErr %v", err, tt.wantErr)
-			}
-			if !tt.wantErr {
-				if tt.deviceUsage.Usedcores != tt.wantUsage.Usedcores {
-					t.Errorf("expected used cores: %d, got used cores %d", tt.wantUsage.Usedcores, tt.deviceUsage.Usedcores)
-				}
-				if tt.deviceUsage.Usedmem != tt.wantUsage.Usedmem {
-					t.Errorf("expected used mem: %d, got used mem %d", tt.wantUsage.Usedmem, tt.deviceUsage.Usedmem)
-				}
-				if tt.deviceUsage.Used != tt.wantUsage.Used {
-					t.Errorf("expected used: %d, got used %d", tt.wantUsage.Used, tt.deviceUsage.Used)
-				}
 			}
 		})
 	}

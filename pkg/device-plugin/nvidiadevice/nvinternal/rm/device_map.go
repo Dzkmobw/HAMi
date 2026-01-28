@@ -35,40 +35,27 @@ package rm
 import (
 	"fmt"
 
-	"github.com/NVIDIA/go-nvlib/pkg/nvlib/device"
-	"github.com/NVIDIA/go-nvlib/pkg/nvlib/info"
-	"github.com/NVIDIA/go-nvml/pkg/nvml"
-	"k8s.io/klog/v2"
+	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 
+	"github.com/NVIDIA/go-nvlib/pkg/nvlib/device"
+	"github.com/NVIDIA/go-nvlib/pkg/nvml"
 	spec "github.com/NVIDIA/k8s-device-plugin/api/config/v1"
 )
 
 type deviceMapBuilder struct {
 	device.Interface
-	migStrategy         *string
-	resources           *spec.Resources
-	replicatedResources *spec.ReplicatedResources
-
-	newGPUDevice func(i int, gpu nvml.Device) (string, deviceInfo)
+	config *nvidia.DeviceConfig
 }
 
 // DeviceMap stores a set of devices per resource name.
 type DeviceMap map[spec.ResourceName]Devices
 
 // NewDeviceMap creates a device map for the specified NVML library and config.
-func NewDeviceMap(infolib info.Interface, devicelib device.Interface, config *spec.Config) (DeviceMap, error) {
+func NewDeviceMap(nvmllib nvml.Interface, config *nvidia.DeviceConfig) (DeviceMap, error) {
 	b := deviceMapBuilder{
-		Interface:           devicelib,
-		migStrategy:         config.Flags.MigStrategy,
-		resources:           &config.Resources,
-		replicatedResources: config.Sharing.ReplicatedResources(),
-		newGPUDevice:        newNvmlGPUDevice,
+		Interface: device.New(device.WithNvml(nvmllib)),
+		config:    config,
 	}
-
-	if infolib.ResolvePlatform() == info.PlatformWSL {
-		b.newGPUDevice = newWslGPUDevice
-	}
-
 	return b.build()
 }
 
@@ -78,9 +65,9 @@ func (b *deviceMapBuilder) build() (DeviceMap, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error building device map from config.resources: %v", err)
 	}
-	devices, err = updateDeviceMapWithReplicas(b.replicatedResources, devices)
+	devices, err = updateDeviceMapWithReplicas(b.config, devices)
 	if err != nil {
-		return nil, fmt.Errorf("error updating device map with replicas from replicatedResources config: %v", err)
+		return nil, fmt.Errorf("error updating device map with replicas from config.sharing.timeSlicing.resources: %v", err)
 	}
 	return devices, nil
 }
@@ -92,7 +79,7 @@ func (b *deviceMapBuilder) buildDeviceMapFromConfigResources() (DeviceMap, error
 		return nil, fmt.Errorf("error building GPU device map: %v", err)
 	}
 
-	if *b.migStrategy == spec.MigStrategyNone {
+	if *b.config.Flags.MigStrategy == spec.MigStrategyNone {
 		return deviceMap, nil
 	}
 
@@ -102,7 +89,7 @@ func (b *deviceMapBuilder) buildDeviceMapFromConfigResources() (DeviceMap, error
 	}
 
 	var requireUniformMIGDevices bool
-	if *b.migStrategy == spec.MigStrategySingle {
+	if *b.config.Flags.MigStrategy == spec.MigStrategySingle {
 		requireUniformMIGDevices = true
 	}
 
@@ -124,7 +111,7 @@ func (b *deviceMapBuilder) buildDeviceMapFromConfigResources() (DeviceMap, error
 func (b *deviceMapBuilder) buildGPUDeviceMap() (DeviceMap, error) {
 	devices := make(DeviceMap)
 
-	err := b.VisitDevices(func(i int, gpu device.Device) error {
+	b.VisitDevices(func(i int, gpu device.Device) error {
 		name, ret := gpu.GetName()
 		if ret != nvml.SUCCESS {
 			return fmt.Errorf("error getting product name for GPU: %v", ret)
@@ -133,18 +120,18 @@ func (b *deviceMapBuilder) buildGPUDeviceMap() (DeviceMap, error) {
 		if err != nil {
 			return fmt.Errorf("error checking if MIG is enabled on GPU: %v", err)
 		}
-		if migEnabled && *b.migStrategy != spec.MigStrategyNone {
+		if migEnabled && *b.config.Flags.MigStrategy != spec.MigStrategyNone {
 			return nil
 		}
-		for _, resource := range b.resources.GPUs {
+		for _, resource := range b.config.Resources.GPUs {
 			if resource.Pattern.Matches(name) {
-				index, info := b.newGPUDevice(i, gpu)
+				index, info := newGPUDevice(i, gpu)
 				return devices.setEntry(resource.Name, index, info)
 			}
 		}
 		return fmt.Errorf("GPU name '%v' does not match any resource patterns", name)
 	})
-	return devices, err
+	return devices, nil
 }
 
 // buildMigDeviceMap builds a map of resource names to MIG devices
@@ -155,7 +142,7 @@ func (b *deviceMapBuilder) buildMigDeviceMap() (DeviceMap, error) {
 		if err != nil {
 			return fmt.Errorf("error getting MIG profile for MIG device at index '(%v, %v)': %v", i, j, err)
 		}
-		for _, resource := range b.resources.MIGs {
+		for _, resource := range b.config.Resources.MIGs {
 			if resource.Pattern.Matches(migProfile.String()) {
 				index, info := newMigDevice(i, j, mig)
 				return devices.setEntry(resource.Name, index, info)
@@ -181,11 +168,9 @@ func (b *deviceMapBuilder) assertAllMigDevicesAreValid(uniform bool) error {
 		if err != nil {
 			return err
 		}
-		if uniform && len(migDevices) == 0 {
-			return fmt.Errorf("device %v has no MIG devices configured", i)
-		}
-		if !uniform && len(migDevices) == 0 {
-			klog.Warningf("device %v has no MIG devices configured", i)
+		if len(migDevices) == 0 {
+			i := 0
+			return fmt.Errorf("device %v has an invalid MIG configuration", i)
 		}
 		return nil
 	})
@@ -213,9 +198,9 @@ func (b *deviceMapBuilder) assertAllMigDevicesAreValid(uniform bool) error {
 	})
 }
 
-// setEntry sets the DeviceMap entry for the specified resource
-func (d DeviceMap) setEntry(name spec.ResourceName, index string, device deviceInfo) error {
-	dev, err := BuildDevice(index, device)
+// setEntry sets the DeviceMap entry for the specified resource.
+func (d DeviceMap) setEntry(name spec.ResourceName, index string, info deviceInfo) error {
+	dev, err := BuildDevice(index, info)
 	if err != nil {
 		return fmt.Errorf("error building Device: %v", err)
 	}
@@ -295,14 +280,13 @@ func (d DeviceMap) getIDsOfDevicesToReplicate(r *spec.ReplicatedResource) ([]str
 	return nil, fmt.Errorf("unexpected error")
 }
 
-// updateDeviceMapWithReplicas returns an updated map of resource names to devices with replica
-// information from the active replicated resources config.
-func updateDeviceMapWithReplicas(replicatedResources *spec.ReplicatedResources, oDevices DeviceMap) (DeviceMap, error) {
+// updateDeviceMapWithReplicas returns an updated map of resource names to devices with replica information from spec.Config.Sharing.TimeSlicing.Resources
+func updateDeviceMapWithReplicas(config *nvidia.DeviceConfig, oDevices DeviceMap) (DeviceMap, error) {
 	devices := make(DeviceMap)
 
-	// Begin by walking replicatedResources.Resources and building a map of just the resource names.
+	// Begin by walking config.Sharing.TimeSlicing.Resources and building a map of just the resource names.
 	names := make(map[spec.ResourceName]bool)
-	for _, r := range replicatedResources.Resources {
+	for _, r := range config.Sharing.TimeSlicing.Resources {
 		names[r.Name] = true
 	}
 
@@ -313,9 +297,8 @@ func updateDeviceMapWithReplicas(replicatedResources *spec.ReplicatedResources, 
 		}
 	}
 
-	// Walk shared Resources and update devices in the device map as appropriate.
-	for _, resource := range replicatedResources.Resources {
-		r := resource
+	// Walk TimeSlicing.Resources and update devices in the device map as appropriate.
+	for _, r := range config.Sharing.TimeSlicing.Resources {
 		// Get the IDs of the devices we want to replicate from oDevices
 		ids, err := oDevices.getIDsOfDevicesToReplicate(&r)
 		if err != nil {
@@ -342,7 +325,6 @@ func updateDeviceMapWithReplicas(replicatedResources *spec.ReplicatedResources, 
 				annotatedID := string(NewAnnotatedID(id, i))
 				replicatedDevice := *(oDevices[r.Name][id])
 				replicatedDevice.ID = annotatedID
-				replicatedDevice.Replicas = r.Replicas
 				devices.insert(name, &replicatedDevice)
 			}
 		}

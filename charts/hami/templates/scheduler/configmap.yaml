@@ -1,9 +1,8 @@
-{{- if and .Values.scheduler.kubeScheduler.enabled (not .Values.dra.enabled) -}}
+{{- if .Values.scheduler.kubeScheduler.enabled }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "hami-vgpu.scheduler" . }}
-  namespace: {{ include "hami-vgpu.namespace" . }}
   labels:
     app.kubernetes.io/component: hami-scheduler
     {{- include "hami-vgpu.labels" . | nindent 4 }}
@@ -14,28 +13,17 @@ data:
         "apiVersion": "v1",
         "extenders": [
             {
-                {{- if .Values.scheduler.admissionWebhook.enabled }}
                 "urlPrefix": "https://127.0.0.1:443",
-                "enableHttps": true,
-                "tlsConfig": {
-                    "insecure": true
-                },
-                {{- else }}
-                "urlPrefix": "http://127.0.0.1:80",
-                "enableHttps": false,
-                {{- end }}
                 "filterVerb": "filter",
                 "bindVerb": "bind",
+                "enableHttps": true,
                 "weight": 1,
                 "nodeCacheCapable": true,
                 "httpTimeout": 30000000000,
+                "tlsConfig": {
+                    "insecure": true
+                },
                 "managedResources": [
-                    {{- range .Values.devices.amd.customresources }}
-                    {
-                      "name": "{{ . }}",
-                      "ignoredByScheduler": true
-                    },
-                    {{- end }}
                     {{- if .Values.devices.ascend.enabled }}
                     {{- range .Values.devices.ascend.customresources }}
                     {
@@ -46,36 +34,6 @@ data:
                     {{- end }}
                     {{- if .Values.devices.mthreads.enabled }}
                     {{- range .Values.devices.mthreads.customresources }}
-                    {
-                      "name": "{{ . }}",
-                      "ignoredByScheduler": true
-                    },
-                    {{- end }}
-                    {{- end }}
-                    {{- if .Values.devices.enflame.enabled }}
-                    {{- range .Values.devices.enflame.customresources }}
-                    {
-                      "name": "{{ . }}",
-                      "ignoredByScheduler": true
-                    },
-                    {{- end }}
-                    {{- end }}
-                    {{- if .Values.devices.kunlun.enabled }}
-                    {{- range .Values.devices.kunlun.customresources }}
-                    {
-                      "name": "{{ . }}",
-                      "ignoredByScheduler": true
-                    },
-                    {{- end }}
-                    {{- end }}
-                    {{- range .Values.devices.awsneuron.customresources }}
-                    {
-                      "name": "{{ . }}",
-                      "ignoredByScheduler": true
-                    },
-                    {{- end }}
-                    {{- if .Values.devices.iluvatar.enabled }}
-                    {{- range .Values.devices.iluvatar.customresources }}
                     {
                       "name": "{{ . }}",
                       "ignoredByScheduler": true
@@ -119,19 +77,7 @@ data:
                         "ignoredByScheduler": true
                     },
                     {
-                        "name": "metax-tech.com/gpu",
-                        "ignoredByScheduler": true
-                    },
-                    {
-                        "name": "{{ .Values.metaxResourceName }}",
-                        "ignoredByScheduler": true
-                    },
-                    {
-                        "name": "{{ .Values.metaxResourceCore }}",
-                        "ignoredByScheduler": true
-                    },
-                    {
-                        "name": "{{ .Values.metaxResourceMem }}",
+                        "name": "{{ .Values.iluvatarResourceName }}",
                         "ignoredByScheduler": true
                     }
                 ],

@@ -19,21 +19,16 @@ package scheduler
 import (
 	"context"
 	"fmt"
-	"maps"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
-	coordinationv1 "k8s.io/client-go/listers/coordination/v1"
 	listerscorev1 "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
@@ -41,43 +36,27 @@ import (
 	extenderv1 "k8s.io/kube-scheduler/extender/v1"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/k8sutil"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 	"github.com/Project-HAMi/HAMi/pkg/util"
-	"github.com/Project-HAMi/HAMi/pkg/util/client"
-	"github.com/Project-HAMi/HAMi/pkg/util/leaderelection"
-	nodelockutil "github.com/Project-HAMi/HAMi/pkg/util/nodelock"
-)
-
-const (
-	defaultResync    = 1 * time.Hour
-	syncedPollPeriod = 100 * time.Millisecond
 )
 
 type Scheduler struct {
-	*nodeManager
-	podManager    *device.PodManager
-	quotaManager  *device.QuotaManager
-	leaderManager leaderelection.LeaderManager
+	nodeManager
+	podManager
 
-	stopCh       chan struct{}
-	nodeNotify   chan struct{}
-	leaderNotify chan struct{}
-
-	kubeClient  kubernetes.Interface
-	podLister   listerscorev1.PodLister
-	nodeLister  listerscorev1.NodeLister
-	quotaLister listerscorev1.ResourceQuotaLister
-	leaseLister coordinationv1.LeaseLister
+	stopCh     chan struct{}
+	kubeClient kubernetes.Interface
+	podLister  listerscorev1.PodLister
+	nodeLister listerscorev1.NodeLister
 	//Node status returned by filter
 	cachedstatus map[string]*NodeUsage
+	nodeNotify   chan struct{}
 	//Node Overview
 	overviewstatus map[string]*NodeUsage
-	eventRecorder  record.EventRecorder
-	started        uint32 // 0 = false, 1 = true
 
-	lock   sync.RWMutex
-	synced bool
+	eventRecorder record.EventRecorder
 }
 
 func NewScheduler() *Scheduler {
@@ -86,53 +65,32 @@ func NewScheduler() *Scheduler {
 		stopCh:       make(chan struct{}),
 		cachedstatus: make(map[string]*NodeUsage),
 		nodeNotify:   make(chan struct{}, 1),
-		leaderNotify: make(chan struct{}, 1),
-		started:      0,
-		synced:       false,
 	}
-	s.nodeManager = newNodeManager()
-	s.podManager = device.NewPodManager()
-	s.quotaManager = device.NewQuotaManager()
-	// Use dummy leader manager when leaderElect is disabled
-	// This ensures IsLeader() always returns true and synced will not be set to false
-	s.leaderManager = leaderelection.NewDummyLeaderManager(true)
-	if config.LeaderElect {
-		callbacks := leaderelection.LeaderCallbacks{
-			OnStartedLeading: func() {
-				s.leaderNotify <- struct{}{}
-			},
-			OnStoppedLeading: func() {
-				s.lock.Lock()
-				defer s.lock.Unlock()
-				s.synced = false
-			},
-		}
-		s.leaderManager = leaderelection.NewLeaderManager(config.HostName, config.LeaderElectResourceNamespace, config.LeaderElectResourceName, callbacks)
-	}
+	s.nodeManager.init()
+	s.podManager.init()
 	klog.V(2).InfoS("Scheduler initialized successfully")
 	return s
 }
 
-func (s *Scheduler) GetQuotaManager() *device.QuotaManager {
-	return s.quotaManager
-}
-
-func (s *Scheduler) GetPodManager() *device.PodManager {
-	return s.podManager
-}
-
-func (s *Scheduler) GetLeaderManager() leaderelection.LeaderManager {
-	return s.leaderManager
-}
-
-func (s *Scheduler) doNodeNotify() {
-	select {
-	case s.nodeNotify <- struct{}{}:
-	default:
+func check(err error) {
+	if err != nil {
+		klog.Fatal(err)
 	}
 }
 
-func (s *Scheduler) onAddPod(obj any) {
+func (s *Scheduler) onUpdateNode(_, newObj interface{}) {
+	s.nodeNotify <- struct{}{}
+}
+
+func (s *Scheduler) onDelNode(obj interface{}) {
+	s.nodeNotify <- struct{}{}
+}
+
+func (s *Scheduler) onAddNode(obj interface{}) {
+	s.nodeNotify <- struct{}{}
+}
+
+func (s *Scheduler) onAddPod(obj interface{}) {
 	pod, ok := obj.(*corev1.Pod)
 	if !ok {
 		klog.ErrorS(fmt.Errorf("invalid pod object"), "Failed to process pod addition")
@@ -143,174 +101,54 @@ func (s *Scheduler) onAddPod(obj any) {
 	if !ok {
 		return
 	}
-	if util.IsPodInTerminatedState(pod) {
-		pi, ok := s.podManager.GetPod(pod)
-		if ok {
-			s.quotaManager.RmUsage(pod, pi.Devices)
-		}
-		s.podManager.DelPod(pod)
+	if k8sutil.IsPodInTerminatedState(pod) {
+		s.delPod(pod)
 		return
 	}
-	podDev, _ := device.DecodePodDevices(device.SupportDevices, pod.Annotations)
-	if s.podManager.AddPod(pod, nodeID, podDev) {
-		s.quotaManager.AddUsage(pod, podDev)
-	}
+	podDev, _ := util.DecodePodDevices(util.SupportDevices, pod.Annotations)
+	s.addPod(pod, nodeID, podDev)
 }
 
-func (s *Scheduler) onUpdatePod(_, newObj any) {
+func (s *Scheduler) onUpdatePod(_, newObj interface{}) {
 	s.onAddPod(newObj)
 }
 
-func (s *Scheduler) onDelPod(obj any) {
-	var pod *corev1.Pod
-	var ok bool
-
-	switch t := obj.(type) {
-	case *corev1.Pod:
-		pod = t
-		klog.V(4).InfoS("Pod deleted, cleaning up cache", "pod", pod.Namespace+"/"+pod.Name)
-	case cache.DeletedFinalStateUnknown:
-		if pod, ok = t.Obj.(*corev1.Pod); ok {
-			klog.V(4).InfoS("Pod tombstone deleted, cleaning up cache", "pod", t.Key)
-		} else {
-			klog.Errorf("Received tombstone for non-pod object on pod delete")
-		}
-	default:
-		klog.Errorf("Received unknown object type on pod delete")
-		return
-	}
-
-	_, ok = pod.Annotations[util.AssignedNodeAnnotations]
-	if !ok {
-		return
-	}
-	pi, ok := s.podManager.GetPod(pod)
-	if ok {
-		s.quotaManager.RmUsage(pod, pi.Devices)
-		s.podManager.DelPod(pod)
-	}
-}
-
-// onDelNode handles node delete events. It removes any in-memory per-node
-// lock bookkeeping to avoid unbounded growth when nodes are removed by
-// autoscalers or administratively.
-func (s *Scheduler) onDelNode(obj any) {
-	// Ensure downstream consumers are notified regardless of decoding success
-	defer s.doNodeNotify()
-
-	var nodeName string
-	switch t := obj.(type) {
-	case *corev1.Node:
-		nodeName = t.Name
-		klog.V(4).InfoS("Node deleted, cleaning up nodelock", "node", nodeName)
-	case cache.DeletedFinalStateUnknown:
-		if n, ok := t.Obj.(*corev1.Node); ok {
-			nodeName = n.Name
-			klog.V(4).InfoS("Node tombstone deleted, cleaning up nodelock", "node", nodeName)
-		} else {
-			klog.V(5).InfoS("Received tombstone for non-node object on delete")
-			return
-		}
-	default:
-		klog.V(5).InfoS("Received unknown object type on node delete")
-		return
-	}
-
-	nodelockutil.CleanupNodeLock(nodeName)
-	s.rmNode(nodeName)
-	s.cleanupNodeUsage(nodeName)
-}
-
-// cleanupNodeUsage removes the node from overviewstatus and cachedstatus maps
-// to ensure metrics no longer report data for deleted nodes.
-func (s *Scheduler) cleanupNodeUsage(nodeID string) {
-	s.lock.Lock()
-	defer s.lock.Unlock()
-	if _, ok := s.overviewstatus[nodeID]; ok {
-		delete(s.overviewstatus, nodeID)
-		klog.V(4).InfoS("Removed node from overviewstatus", "node", nodeID)
-	}
-	if _, ok := s.cachedstatus[nodeID]; ok {
-		delete(s.cachedstatus, nodeID)
-		klog.V(4).InfoS("Removed node from cachedstatus", "node", nodeID)
-	}
-}
-
-func (s *Scheduler) onAddQuota(obj any) {
-	quota, ok := obj.(*corev1.ResourceQuota)
+func (s *Scheduler) onDelPod(obj interface{}) {
+	pod, ok := obj.(*corev1.Pod)
 	if !ok {
 		klog.Errorf("unknown add object type")
 		return
 	}
-	s.quotaManager.AddQuota(quota)
-}
-
-func (s *Scheduler) onUpdateQuota(oldObj, newObj any) {
-	s.onDelQuota(oldObj)
-	s.onAddQuota(newObj)
-}
-
-func (s *Scheduler) onDelQuota(obj any) {
-	quota, ok := obj.(*corev1.ResourceQuota)
+	_, ok = pod.Annotations[util.AssignedNodeAnnotations]
 	if !ok {
-		klog.Errorf("unknown del object type")
 		return
 	}
-	s.quotaManager.DelQuota(quota)
+	s.delPod(pod)
 }
 
-func (s *Scheduler) Start() error {
+func (s *Scheduler) Start() {
 	klog.InfoS("Starting HAMi scheduler components")
-	s.kubeClient = client.GetClient()
-	informerFactory := informers.NewSharedInformerFactoryWithOptions(s.kubeClient, defaultResync)
+	kubeClient, err := k8sutil.NewClient()
+	check(err)
+	s.kubeClient = kubeClient
+	informerFactory := informers.NewSharedInformerFactoryWithOptions(s.kubeClient, time.Hour*1)
 	s.podLister = informerFactory.Core().V1().Pods().Lister()
 	s.nodeLister = informerFactory.Core().V1().Nodes().Lister()
-	s.quotaLister = informerFactory.Core().V1().ResourceQuotas().Lister()
 
-	podEventHandlerRegistration, err := informerFactory.Core().V1().Pods().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+	informer := informerFactory.Core().V1().Pods().Informer()
+	informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    s.onAddPod,
 		UpdateFunc: s.onUpdatePod,
 		DeleteFunc: s.onDelPod,
 	})
-	if err != nil {
-		return fmt.Errorf("failed to register pod event handler: %v", err)
-	}
-	nodeEventHandlerRegistration, err := informerFactory.Core().V1().Nodes().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc:    func(_ any) { s.doNodeNotify() },
+	informerFactory.Core().V1().Nodes().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc:    s.onAddNode,
+		UpdateFunc: s.onUpdateNode,
 		DeleteFunc: s.onDelNode,
 	})
-	if err != nil {
-		return fmt.Errorf("failed to register node event handler: %v", err)
-	}
-	resourceQuotaEventHandlerRegistration, err := informerFactory.Core().V1().ResourceQuotas().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc:    s.onAddQuota,
-		UpdateFunc: s.onUpdateQuota,
-		DeleteFunc: s.onDelQuota,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to register resource quota event handler: %v", err)
-	}
-
 	informerFactory.Start(s.stopCh)
 	informerFactory.WaitForCacheSync(s.stopCh)
-	cache.WaitForCacheSync(s.stopCh, podEventHandlerRegistration.HasSynced, nodeEventHandlerRegistration.HasSynced, resourceQuotaEventHandlerRegistration.HasSynced)
-
-	if config.LeaderElect {
-		leaseInformerFactory := informers.NewSharedInformerFactoryWithOptions(s.kubeClient, defaultResync, informers.WithNamespace(config.LeaderElectResourceNamespace))
-		s.leaseLister = leaseInformerFactory.Coordination().V1().Leases().Lister()
-
-		leaseEventHandlerRegistration, err := leaseInformerFactory.Coordination().V1().Leases().Informer().AddEventHandler(s.leaderManager)
-		if err != nil {
-			return fmt.Errorf("failed to register lease event handler: %w", err)
-		}
-		leaseInformerFactory.Start(s.stopCh)
-		leaseInformerFactory.WaitForCacheSync(s.stopCh)
-		cache.WaitForCacheSync(s.stopCh, leaseEventHandlerRegistration.HasSynced)
-	}
-
 	s.addAllEventHandlers()
-	atomic.StoreUint32(&s.started, 1)
-	return nil
 }
 
 func (s *Scheduler) Stop() {
@@ -320,10 +158,6 @@ func (s *Scheduler) Stop() {
 func (s *Scheduler) RegisterFromNodeAnnotations() {
 	klog.InfoS("Entering RegisterFromNodeAnnotations")
 	defer klog.InfoS("Exiting RegisterFromNodeAnnotations")
-
-	labelSelector := labels.Set(config.NodeLabelSelector).AsSelector()
-	klog.InfoS("Using label selector for list nodes", "selector", labelSelector.String())
-
 	ticker := time.NewTicker(time.Second * 15)
 	defer ticker.Stop()
 	printedLog := map[string]bool{}
@@ -331,111 +165,96 @@ func (s *Scheduler) RegisterFromNodeAnnotations() {
 		select {
 		case <-s.nodeNotify:
 			klog.V(5).InfoS("Received node notification")
-		case <-s.leaderNotify:
-			klog.V(5).InfoS("Received leaderElection notification. We are just elected to leader")
 		case <-ticker.C:
-			klog.V(5).InfoS("Ticker triggered")
+			klog.InfoS("Ticker triggered")
 		case <-s.stopCh:
 			klog.InfoS("Received stop signal, exiting RegisterFromNodeAnnotations")
 			return
 		}
-		if atomic.LoadUint32(&s.started) == 0 {
-			klog.V(5).InfoS("Scheduler not started yet, skipping ...")
+		labelSelector := labels.Everything()
+		if len(config.NodeLabelSelector) > 0 {
+			labelSelector = (labels.Set)(config.NodeLabelSelector).AsSelector()
+			klog.InfoS("Using label selector", "selector", labelSelector.String())
+		}
+		rawNodes, err := s.nodeLister.List(labelSelector)
+		if err != nil {
+			klog.ErrorS(err, "Failed to list nodes with selector", "selector", labelSelector.String())
 			continue
 		}
-		s.register(labelSelector, printedLog)
-	}
-}
+		klog.V(5).InfoS("Listed nodes", "nodeCount", len(rawNodes))
+		var nodeNames []string
+		for _, val := range rawNodes {
+			nodeNames = append(nodeNames, val.Name)
+			klog.V(5).InfoS("Processing node", "nodeName", val.Name)
 
-func (s *Scheduler) register(labelSelector labels.Selector, printedLog map[string]bool) {
-	// Lock here to avoid setting s.synced to false, when we lost leadership, while doing register.
-	// 1. lost leadership before register: synced will set to false in callbacks, and register will be skipped because IsLeader() returns false
-	// 2. lost leadership during or after register: synced will set to true after finishing register, and callback will set it to false again after lock is acquired by callback
-	s.lock.Lock()
-	defer s.lock.Unlock()
-	// Only do registration when we are leader
-	if !s.leaderManager.IsLeader() {
-		klog.V(5).InfoS("Scheduler is not leader yet, skipping ...")
-		return
-	}
-	rawNodes, err := s.nodeLister.List(labelSelector)
-	if err != nil {
-		klog.ErrorS(err, "Failed to list nodes with selector", "selector", labelSelector.String())
-		return
-	}
-	klog.V(5).InfoS("Listed nodes", "nodeCount", len(rawNodes))
-	var nodeNames []string
-	for _, val := range rawNodes {
-		nodeNames = append(nodeNames, val.Name)
-		klog.V(5).InfoS("Processing node", "nodeName", val.Name)
+			for devhandsk, devInstance := range device.GetDevices() {
+				klog.V(5).InfoS("Checking device health", "nodeName", val.Name, "deviceVendor", devhandsk)
 
-		for devhandsk, devInstance := range device.GetDevices() {
-			klog.V(5).InfoS("Checking device health", "nodeName", val.Name, "deviceVendor", devhandsk)
+				health, needUpdate := devInstance.CheckHealth(devhandsk, val)
+				klog.V(5).InfoS("Device health check result", "nodeName", val.Name, "deviceVendor", devhandsk, "health", health, "needUpdate", needUpdate)
 
-			nodedevices, err := devInstance.GetNodeDevices(*val)
-			if err != nil {
-				klog.V(5).InfoS("Failed to get node devices", "nodeName", val.Name, "deviceVendor", devhandsk)
-				continue
-			}
+				if !health {
+					klog.Warning("Device is unhealthy, cleaning up node", "nodeName", val.Name, "deviceVendor", devhandsk)
+					err := devInstance.NodeCleanUp(val.Name)
+					if err != nil {
+						klog.ErrorS(err, "Node cleanup failed", "nodeName", val.Name, "deviceVendor", devhandsk)
+					}
 
-			health, needUpdate := devInstance.CheckHealth(devhandsk, val)
-			klog.V(5).InfoS("Device health check result", "nodeName", val.Name, "deviceVendor", devhandsk, "health", health, "needUpdate", needUpdate)
-
-			if !health {
-				klog.Warning("Device is unhealthy, cleaning up node", "nodeName", val.Name, "deviceVendor", devhandsk)
-				err := devInstance.NodeCleanUp(val.Name)
-				if err != nil {
-					klog.ErrorS(err, "Node cleanup failed", "nodeName", val.Name, "deviceVendor", devhandsk)
+					info, ok := s.nodes[val.Name]
+					if ok {
+						klog.InfoS("Removing device from node", "nodeName", val.Name, "deviceVendor", devhandsk, "remainingDevices", s.nodes[val.Name].Devices)
+						s.rmNodeDevice(val.Name, info, devhandsk)
+					}
+					continue
 				}
-
-				s.rmNodeDevices(val.Name, devhandsk)
-				continue
-			}
-			if !needUpdate {
-				klog.V(5).InfoS("No update needed for device", "nodeName", val.Name, "deviceVendor", devhandsk)
-				continue
-			}
-			nodeInfo := &device.NodeInfo{}
-			nodeInfo.ID = val.Name
-			nodeInfo.Node = val
-			klog.V(5).InfoS("Fetching node devices", "nodeName", val.Name, "deviceVendor", devhandsk)
-			nodeInfo.Devices = make(map[string][]device.DeviceInfo, 0)
-			for _, deviceinfo := range nodedevices {
-				nodeInfo.Devices[deviceinfo.DeviceVendor] = append(nodeInfo.Devices[deviceinfo.DeviceVendor], *deviceinfo)
-			}
-			s.addNode(val.Name, nodeInfo)
-			if s.nodes[val.Name] != nil && len(nodeInfo.Devices) > 0 {
-				if printedLog[val.Name] {
-					klog.V(5).InfoS("Node device updated", "nodeName", val.Name, "deviceVendor", devhandsk, "nodeInfo", nodeInfo, "totalDevices", s.nodes[val.Name].Devices)
-				} else {
-					klog.InfoS("Node device added", "nodeName", val.Name, "deviceVendor", devhandsk, "nodeInfo", nodeInfo, "totalDevices", s.nodes[val.Name].Devices)
-					printedLog[val.Name] = true
+				if !needUpdate {
+					klog.V(5).InfoS("No update needed for device", "nodeName", val.Name, "deviceVendor", devhandsk)
+					continue
+				}
+				_, ok := util.HandshakeAnnos[devhandsk]
+				if ok {
+					tmppat := make(map[string]string)
+					tmppat[util.HandshakeAnnos[devhandsk]] = "Requesting_" + time.Now().Format(time.DateTime)
+					klog.InfoS("New timestamp for annotation", "nodeName", val.Name, "annotationKey", util.HandshakeAnnos[devhandsk], "annotationValue", tmppat[util.HandshakeAnnos[devhandsk]])
+					n, err := util.GetNode(val.Name)
+					if err != nil {
+						klog.ErrorS(err, "Failed to get node", "nodeName", val.Name)
+						continue
+					}
+					klog.V(5).InfoS("Patching node annotations", "nodeName", val.Name, "annotations", tmppat)
+					if err := util.PatchNodeAnnotations(n, tmppat); err != nil {
+						klog.ErrorS(err, "Failed to patch node annotations", "nodeName", val.Name)
+					}
+				}
+				nodeInfo := &util.NodeInfo{}
+				nodeInfo.ID = val.Name
+				nodeInfo.Node = val
+				klog.V(5).InfoS("Fetching node devices", "nodeName", val.Name, "deviceVendor", devhandsk)
+				nodedevices, err := devInstance.GetNodeDevices(*val)
+				if err != nil {
+					klog.ErrorS(err, "Failed to get node devices", "nodeName", val.Name, "deviceVendor", devhandsk)
+					continue
+				}
+				nodeInfo.Devices = make([]util.DeviceInfo, 0)
+				for _, deviceinfo := range nodedevices {
+					nodeInfo.Devices = append(nodeInfo.Devices, *deviceinfo)
+				}
+				s.addNode(val.Name, nodeInfo)
+				if s.nodes[val.Name] != nil && len(nodeInfo.Devices) > 0 {
+					if printedLog[val.Name] {
+						klog.V(5).InfoS("Node device updated", "nodeName", val.Name, "deviceVendor", devhandsk, "nodeInfo", nodeInfo, "totalDevices", s.nodes[val.Name].Devices)
+					} else {
+						klog.InfoS("Node device added", "nodeName", val.Name, "deviceVendor", devhandsk, "nodeInfo", nodeInfo, "totalDevices", s.nodes[val.Name].Devices)
+						printedLog[val.Name] = true
+					}
 				}
 			}
 		}
+		_, _, err = s.getNodesUsage(&nodeNames, nil)
+		if err != nil {
+			klog.ErrorS(err, "Failed to get node usage", "nodeNames", nodeNames)
+		}
 	}
-	_, _, err = s.getNodesUsage(&nodeNames, nil)
-	if err != nil {
-		klog.ErrorS(err, "Failed to get node usage", "nodeNames", nodeNames)
-		return
-	}
-
-	// Set synced to true only after getNodeUsage() succeeds
-	s.synced = true
-}
-
-func (s *Scheduler) WaitForCacheSync(ctx context.Context) bool {
-	err := wait.PollUntilContextCancel(ctx, syncedPollPeriod, true, func(context.Context) (done bool, err error) {
-		s.lock.RLock()
-		defer s.lock.RUnlock()
-		return s.synced, nil
-	})
-	if err != nil {
-		klog.ErrorS(err, "failed to poll until context cancel")
-		return false
-	}
-
-	return true
 }
 
 // InspectAllNodesUsage is used by metrics monitor.
@@ -449,6 +268,7 @@ func (s *Scheduler) getNodesUsage(nodes *[]string, task *corev1.Pod) (*map[strin
 	overallnodeMap := make(map[string]*NodeUsage)
 	cachenodeMap := make(map[string]*NodeUsage)
 	failedNodes := make(map[string]string)
+	//for _, nodeID := range *nodes {
 	allNodes, err := s.ListNodes()
 	if err != nil {
 		return &overallnodeMap, failedNodes, err
@@ -456,49 +276,48 @@ func (s *Scheduler) getNodesUsage(nodes *[]string, task *corev1.Pod) (*map[strin
 
 	for _, node := range allNodes {
 		nodeInfo := &NodeUsage{}
-		userGPUPolicy := util.GetGPUSchedulerPolicyByPod(device.GPUSchedulerPolicy, task)
+		userGPUPolicy := config.GPUSchedulerPolicy
+		if task != nil && task.Annotations != nil {
+			if value, ok := task.Annotations[policy.GPUSchedulerPolicyAnnotationKey]; ok {
+				userGPUPolicy = value
+			}
+		}
 		nodeInfo.Node = node.Node
 		nodeInfo.Devices = policy.DeviceUsageList{
 			Policy:      userGPUPolicy,
 			DeviceLists: make([]*policy.DeviceListsScore, 0),
 		}
-		for _, k := range node.Devices {
-			for _, d := range k {
-				nodeInfo.Devices.DeviceLists = append(nodeInfo.Devices.DeviceLists, &policy.DeviceListsScore{
-					Score: 0,
-					Device: &device.DeviceUsage{
-						ID:        d.ID,
-						Index:     d.Index,
-						Used:      0,
-						Count:     d.Count,
-						Usedmem:   0,
-						Totalmem:  d.Devmem,
-						Totalcore: d.Devcore,
-						Usedcores: 0,
-						MigUsage: device.MigInUse{
-							Index:     0,
-							UsageList: make(device.MIGS, 0),
-						},
-						MigTemplate: d.MIGTemplate,
-						Mode:        d.Mode,
-						Type:        d.Type,
-						Numa:        d.Numa,
-						Health:      d.Health,
-						PodInfos:    make([]*device.PodInfo, 0),
-						CustomInfo:  maps.Clone(d.CustomInfo),
+		for _, d := range node.Devices {
+			nodeInfo.Devices.DeviceLists = append(nodeInfo.Devices.DeviceLists, &policy.DeviceListsScore{
+				Score: 0,
+				Device: &util.DeviceUsage{
+					ID:        d.ID,
+					Index:     d.Index,
+					Used:      0,
+					Count:     d.Count,
+					Usedmem:   0,
+					Totalmem:  d.Devmem,
+					Totalcore: d.Devcore,
+					Usedcores: 0,
+					MigUsage: util.MigInUse{
+						Index:     0,
+						UsageList: make(util.MIGS, 0),
 					},
-				})
-			}
+					MigTemplate: d.MIGTemplate,
+					Mode:        d.Mode,
+					Type:        d.Type,
+					Numa:        d.Numa,
+					Health:      d.Health,
+				},
+			})
 		}
 		overallnodeMap[node.ID] = nodeInfo
 	}
 
-	podsInfo := s.podManager.ListPodsInfo()
+	podsInfo := s.ListPodsInfo()
 	for _, p := range podsInfo {
 		node, ok := overallnodeMap[p.NodeID]
 		if !ok {
-			klog.V(5).InfoS("pod allocated unknown node resources",
-				"pod", klog.KRef(p.Namespace, p.Name), "nodeID", p.NodeID)
 			continue
 		}
 		for _, podsingleds := range p.Devices {
@@ -513,17 +332,15 @@ func (s *Scheduler) getNodesUsage(nodes *[]string, task *corev1.Pod) (*map[strin
 							d.Device.Used++
 							d.Device.Usedmem += udevice.Usedmem
 							d.Device.Usedcores += udevice.Usedcores
-							d.Device.PodInfos = append(d.Device.PodInfos, p)
-
 							if strings.Contains(udevice.UUID, "[") {
 								if strings.Compare(d.Device.Mode, "hami-core") == 0 {
 									klog.Errorf("found a mig task running on a hami-core GPU\n")
 									d.Device.Health = false
 									continue
 								}
-								tmpIdx, Instance, _ := device.ExtractMigTemplatesFromUUID(udevice.UUID)
+								tmpIdx, Instance, _ := util.ExtractMigTemplatesFromUUID(udevice.UUID)
 								if len(d.Device.MigUsage.UsageList) == 0 {
-									device.PlatternMIG(&d.Device.MigUsage, d.Device.MigTemplate, tmpIdx)
+									util.PlatternMIG(&d.Device.MigUsage, d.Device.MigTemplate, tmpIdx)
 								}
 								d.Device.MigUsage.UsageList[Instance].InUse = true
 								klog.V(5).Infoln("add mig usage", d.Device.MigUsage, "template=", d.Device.MigTemplate, "uuid=", d.Device.ID)
@@ -550,8 +367,8 @@ func (s *Scheduler) getNodesUsage(nodes *[]string, task *corev1.Pod) (*map[strin
 	return &cachenodeMap, failedNodes, nil
 }
 
-func (s *Scheduler) getPodUsage() (map[string]device.PodUseDeviceStat, error) {
-	podUsageStat := make(map[string]device.PodUseDeviceStat)
+func (s *Scheduler) getPodUsage() (map[string]PodUseDeviceStat, error) {
+	podUsageStat := make(map[string]PodUseDeviceStat)
 	pods, err := s.podLister.List(labels.NewSelector())
 	if err != nil {
 		return nil, err
@@ -566,13 +383,13 @@ func (s *Scheduler) getPodUsage() (map[string]device.PodUseDeviceStat, error) {
 		}
 		nodeName := pod.Spec.NodeName
 		if _, ok := podUsageStat[nodeName]; !ok {
-			podUsageStat[nodeName] = device.PodUseDeviceStat{
+			podUsageStat[nodeName] = PodUseDeviceStat{
 				TotalPod:     1,
 				UseDevicePod: podUseDeviceNum,
 			}
 		} else {
 			exist := podUsageStat[nodeName]
-			podUsageStat[nodeName] = device.PodUseDeviceStat{
+			podUsageStat[nodeName] = PodUseDeviceStat{
 				TotalPod:     exist.TotalPod + 1,
 				UseDevicePod: exist.UseDevicePod + podUseDeviceNum,
 			}
@@ -619,7 +436,7 @@ func (s *Scheduler) Bind(args extenderv1.ExtenderBindingArgs) (*extenderv1.Exten
 	err = util.PatchPodAnnotations(current, tmppatch)
 	if err != nil {
 		klog.ErrorS(err, "Failed to patch pod annotations", "pod", klog.KObj(current))
-		goto ReleaseNodeLocks
+		return &extenderv1.ExtenderBindingResult{Error: err.Error()}, err
 	}
 
 	err = s.kubeClient.CoreV1().Pods(args.PodNamespace).Bind(context.Background(), binding, metav1.CreateOptions{})
@@ -643,43 +460,44 @@ ReleaseNodeLocks:
 
 func (s *Scheduler) Filter(args extenderv1.ExtenderArgs) (*extenderv1.ExtenderFilterResult, error) {
 	klog.InfoS("Starting schedule filter process", "pod", args.Pod.Name, "uuid", args.Pod.UID, "namespace", args.Pod.Namespace)
-	resourceReqs := device.Resourcereqs(args.Pod)
-	resourceReqTotal := 0
-	for _, n := range resourceReqs {
+	nums := k8sutil.Resourcereqs(args.Pod)
+	total := 0
+	for _, n := range nums {
 		for _, k := range n {
-			resourceReqTotal += int(k.Nums)
+			total += int(k.Nums)
 		}
 	}
-	if resourceReqTotal == 0 {
+	if total == 0 {
 		klog.V(1).InfoS("Pod does not request any resources",
 			"pod", args.Pod.Name)
-		s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringFailed, "", fmt.Errorf("does not request any resource"))
+		s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringFailed, []string{}, fmt.Errorf("does not request any resource"))
 		return &extenderv1.ExtenderFilterResult{
 			NodeNames:   args.NodeNames,
 			FailedNodes: nil,
 			Error:       "",
 		}, nil
 	}
-	s.podManager.DelPod(args.Pod)
+	annos := args.Pod.Annotations
+	s.delPod(args.Pod)
 	nodeUsage, failedNodes, err := s.getNodesUsage(args.NodeNames, args.Pod)
 	if err != nil {
-		s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringFailed, "", err)
+		s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringFailed, []string{}, err)
 		return nil, err
 	}
 	if len(failedNodes) != 0 {
 		klog.V(5).InfoS("Nodes failed during usage retrieval",
 			"nodes", failedNodes)
 	}
-	nodeScores, err := s.calcScore(nodeUsage, resourceReqs, args.Pod, failedNodes)
+	nodeScores, err := s.calcScore(nodeUsage, nums, annos, args.Pod, failedNodes)
 	if err != nil {
 		err := fmt.Errorf("calcScore failed %v for pod %v", err, args.Pod.Name)
-		s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringFailed, "", err)
+		s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringFailed, []string{}, err)
 		return nil, err
 	}
 	if len((*nodeScores).NodeList) == 0 {
 		klog.V(4).InfoS("No available nodes meet the required scores",
 			"pod", args.Pod.Name)
-		s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringFailed, "", fmt.Errorf("no available node, %d nodes do not meet", len(*args.NodeNames)))
+		s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringFailed, []string{}, fmt.Errorf("no available node, all node scores do not meet"))
 		return &extenderv1.ExtenderFilterResult{
 			FailedNodes: failedNodes,
 		}, nil
@@ -697,30 +515,21 @@ func (s *Scheduler) Filter(args extenderv1.ExtenderArgs) (*extenderv1.ExtenderFi
 	annotations[util.AssignedTimeAnnotations] = strconv.FormatInt(time.Now().Unix(), 10)
 
 	for _, val := range device.GetDevices() {
-		val.PatchAnnotations(args.Pod, &annotations, m.Devices)
+		val.PatchAnnotations(&annotations, m.Devices)
 	}
 
-	if s.podManager.AddPod(args.Pod, m.NodeID, m.Devices) {
-		s.quotaManager.AddUsage(args.Pod, m.Devices)
-	}
+	//InRequestDevices := util.EncodePodDevices(util.InRequestDevices, m.devices)
+	//supportDevices := util.EncodePodDevices(util.SupportDevices, m.devices)
+	//maps.Copy(annotations, InRequestDevices)
+	//maps.Copy(annotations, supportDevices)
+	s.addPod(args.Pod, m.NodeID, m.Devices)
 	err = util.PatchPodAnnotations(args.Pod, annotations)
 	if err != nil {
-		s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringFailed, "", err)
-		s.podManager.DelPod(args.Pod)
+		s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringFailed, []string{}, err)
+		s.delPod(args.Pod)
 		return nil, err
 	}
-	successMsg := genSuccessMsg(len(*args.NodeNames), m.NodeID, nodeScores.NodeList)
-	s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringSucceed, successMsg, nil)
+	s.recordScheduleFilterResultEvent(args.Pod, EventReasonFilteringSucceed, []string{m.NodeID}, nil)
 	res := extenderv1.ExtenderFilterResult{NodeNames: &[]string{m.NodeID}}
 	return &res, nil
-}
-
-func genSuccessMsg(totalNodes int, target string, nodes []*policy.NodeScore) string {
-	successMsg := "find fit node(%s), %d nodes not fit, %d nodes fit(%s)"
-	var scores []string
-	for _, no := range nodes {
-		scores = append(scores, fmt.Sprintf("%s:%.2f", no.NodeID, no.Score))
-	}
-	score := strings.Join(scores, ",")
-	return fmt.Sprintf(successMsg, target, totalNodes-len(nodes), len(nodes), score)
 }

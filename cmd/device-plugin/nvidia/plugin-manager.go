@@ -17,67 +17,66 @@ limitations under the License.
 package main
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/Project-HAMi/HAMi/pkg/device-plugin/nvidiadevice/nvinternal/cdi"
-	"github.com/Project-HAMi/HAMi/pkg/device-plugin/nvidiadevice/nvinternal/imex"
-	"github.com/Project-HAMi/HAMi/pkg/device-plugin/nvidiadevice/nvinternal/plugin"
+	"github.com/Project-HAMi/HAMi/pkg/device-plugin/nvidiadevice/nvinternal/plugin/manager"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 
-	"github.com/NVIDIA/go-nvlib/pkg/nvlib/device"
-	"github.com/NVIDIA/go-nvlib/pkg/nvlib/info"
-	"github.com/NVIDIA/go-nvml/pkg/nvml"
+	"github.com/NVIDIA/go-nvlib/pkg/nvml"
 	spec "github.com/NVIDIA/k8s-device-plugin/api/config/v1"
 )
 
-// GetPlugins returns a set of plugins for the specified configuration.
-func GetPlugins(ctx context.Context, infolib info.Interface, nvmllib nvml.Interface, devicelib device.Interface, config *nvidia.DeviceConfig) ([]plugin.Interface, error) {
-	// TODO: We could consider passing this as an argument since it should already be used to construct nvmllib.
-	driverRoot := root(*config.Flags.Plugin.ContainerDriverRoot)
+// NewPluginManager creates an NVML-based plugin manager.
+func NewPluginManager(config *nvidia.DeviceConfig) (manager.Interface, error) {
+	var err error
+	switch *config.Flags.MigStrategy {
+	case spec.MigStrategyNone:
+	case spec.MigStrategySingle:
+	case spec.MigStrategyMixed:
+	default:
+		return nil, fmt.Errorf("unknown strategy: %v", *config.Flags.MigStrategy)
+	}
+
+	nvmllib := nvml.New()
 
 	deviceListStrategies, err := spec.NewDeviceListStrategies(*config.Flags.Plugin.DeviceListStrategy)
 	if err != nil {
 		return nil, fmt.Errorf("invalid device list strategy: %v", err)
 	}
 
-	imexChannels, err := imex.GetChannels(config.Config, driverRoot.getDevRoot())
-	if err != nil {
-		return nil, fmt.Errorf("error querying IMEX channels: %w", err)
-	}
+	cdiEnabled := deviceListStrategies.IsCDIEnabled()
 
-	cdiHandler, err := cdi.New(infolib, nvmllib, devicelib,
-		cdi.WithDeviceListStrategies(deviceListStrategies),
-		cdi.WithDriverRoot(string(driverRoot)),
-		cdi.WithDevRoot(driverRoot.getDevRoot()),
+	cdiHandler, err := cdi.New(
+		cdi.WithEnabled(cdiEnabled),
+		cdi.WithDriverRoot(*config.Flags.Plugin.ContainerDriverRoot),
 		cdi.WithTargetDriverRoot(*config.Flags.NvidiaDriverRoot),
-		cdi.WithTargetDevRoot(*config.Flags.NvidiaDevRoot),
 		cdi.WithNvidiaCTKPath(*config.Flags.Plugin.NvidiaCTKPath),
+		cdi.WithNvml(nvmllib),
 		cdi.WithDeviceIDStrategy(*config.Flags.Plugin.DeviceIDStrategy),
 		cdi.WithVendor("k8s.device-plugin.nvidia.com"),
-		cdi.WithGdrcopyEnabled(*config.Flags.GDRCopyEnabled),
 		cdi.WithGdsEnabled(*config.Flags.GDSEnabled),
 		cdi.WithMofedEnabled(*config.Flags.MOFEDEnabled),
-		cdi.WithImexChannels(imexChannels),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create cdi handler: %v", err)
 	}
 
-	plugins, err := plugin.New(ctx, infolib, nvmllib, devicelib,
-		plugin.WithCDIHandler(cdiHandler),
-		plugin.WithConfig(config),
-		plugin.WithDeviceListStrategies(deviceListStrategies),
-		plugin.WithFailOnInitError(*config.Flags.FailOnInitError),
-		plugin.WithImexChannels(imexChannels),
+	m, err := manager.New(
+		manager.WithNVML(nvmllib),
+		manager.WithCDIEnabled(cdiEnabled),
+		manager.WithCDIHandler(cdiHandler),
+		manager.WithConfig(config),
+		manager.WithFailOnInitError(*config.Flags.FailOnInitError),
+		manager.WithMigStrategy(*config.Flags.MigStrategy),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("unable to create plugins: %w", err)
+		return nil, fmt.Errorf("unable to create plugin manager: %v", err)
 	}
 
-	if err := cdiHandler.CreateSpecFile(); err != nil {
+	if err := m.CreateCDISpecFile(); err != nil {
 		return nil, fmt.Errorf("unable to create cdi spec file: %v", err)
 	}
 
-	return plugins, nil
+	return m, nil
 }

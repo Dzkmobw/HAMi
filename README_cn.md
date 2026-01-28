@@ -1,4 +1,4 @@
-[English version](README.md) | 中文版 | [日本語版](README_ja.md)
+[English version](README.md) | 中文版
 
 <img src="imgs/hami-horizontal-colordark.png" width="600px">
 
@@ -9,10 +9,11 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/Project-HAMi/HAMi)](https://goreportcard.com/report/github.com/Project-HAMi/HAMi)
 [![codecov](https://codecov.io/gh/Project-HAMi/HAMi/branch/master/graph/badge.svg?token=ROM8CMPXZ6)](https://codecov.io/gh/Project-HAMi/HAMi)
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FProject-HAMi%2FHAMi.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2FProject-HAMi%2FHAMi?ref=badge_shield)
-[![docker pulls](https://img.shields.io/docker/pulls/projecthami/hami.svg)](https://hub.docker.com/r/projecthami/hami)
+[![docker pulls](https://img.shields.io/docker/pulls/4pdosc/k8s-vgpu.svg)](https://hub.docker.com/r/4pdosc/k8s-vgpu)
+[![slack](https://img.shields.io/badge/Slack-Join%20Slack-blue)](https://cloud-native.slack.com/archives/C07T10BU4R2)
+[![discuss](https://img.shields.io/badge/Discuss-提问讨论-blue)](https://github.com/Project-HAMi/HAMi/discussions)
+[![website](https://img.shields.io/badge/官网-blue)](http://project-hami.io)
 [![Contact Me](https://img.shields.io/badge/联系我们-blue)](https://github.com/Project-HAMi/HAMi#contact)
-[![discord](https://img.shields.io/badge/discord-5865F2?style=for-the-badge&logo=discord)](https://discord.gg/Amhy7XmbNq)
-[![website](https://img.shields.io/badge/官网-green?style=for-the-badge&logo=readthedocs)](http://project-hami.io)
 
 ## Project-HAMi：异构 AI 计算虚拟化中间件
 
@@ -61,13 +62,13 @@ HAMi支持设备资源的硬隔离
 
 ### 支持的设备
 
-[NVIDIA GPU](https://github.com/Project-HAMi/HAMi#preparing-your-gpu-nodes)   
-[寒武纪 MLU](docs/cambricon-mlu-support.md)   
-[海光 DCU](docs/hygon-dcu-support.md)   
-[天数智芯 GPU](docs/iluvatar-gpu-support.md)   
-[摩尔线程 GPU](docs/mthreads-support.md)   
-[昇腾 NPU](https://github.com/Project-HAMi/ascend-device-plugin/blob/main/README.md)   
-[沐曦 GPU](docs/metax-support.md)   
+[![nvidia GPU](https://img.shields.io/badge/Nvidia-GPU-blue)](https://github.com/Project-HAMi/HAMi#preparing-your-gpu-nodes)
+[![cambricon MLU](https://img.shields.io/badge/寒武纪-Mlu-blue)](docs/cambricon-mlu-support.md)
+[![hygon DCU](https://img.shields.io/badge/海光-DCU-blue)](docs/hygon-dcu-support.md)
+[![iluvatar GPU](https://img.shields.io/badge/壁仞-GPU-blue)](docs/iluvatar-gpu-support.md)
+[![mthreads GPU](https://img.shields.io/badge/摩尔线程-GPU-blue)](docs/mthreads-support.md)
+[![ascend NPU](https://img.shields.io/badge/昇腾-NPU-blue)](https://github.com/Project-HAMi/ascend-device-plugin/blob/main/README.md)
+[![metax GPU](https://img.shields.io/badge/沐曦-GPU-blue)](docs/metax-support.md)
 
 ## 架构
 
@@ -89,7 +90,7 @@ HAMi 由多个组件组成，包括统一的 mutatingwebhook、统一的调度�
 - NVIDIA 驱动 >= 440
 - nvidia-docker 版本 > 2.0
 - containerd/docker/cri-o 容器运行时的默认运行时配置为 nvidia
-- Kubernetes 版本 >= 1.18
+- Kubernetes 版本 >= 1.16
 - glibc >= 2.17 & glibc < 2.30
 - 内核版本 >= 3.10
 - helm > 3.0
@@ -111,7 +112,7 @@ helm repo add hami-charts https://project-hami.github.io/HAMi/
 使用以下命令进行部署：
 
 ```
-helm install hami hami-charts/hami -n kube-system
+helm install hami hami-charts/hami  -n kube-system
 ```
 
 通过调整[配置](docs/config.md)来自定义你的安装。
@@ -169,6 +170,7 @@ HAMi 社区致力于营造开放和友好的环境，提供多种方式与其他
   - [会议链接](https://meeting.tencent.com/dm/Ntiwq1BICD1P)
 - 电子邮件：请参考 [MAINTAINERS.md](MAINTAINERS.md) 查找所有维护者的电子邮件地址。如有任何问题或需要报告问题，请随时通过电子邮件联系他们。
 - [邮件列表](https://groups.google.com/forum/#!forum/hami-project)
+- [Slack](https://cloud-native.slack.com/archives/C07T10BU4R2) | [加入](https://slack.cncf.io/)
 
 ## 演讲和参考资料
 

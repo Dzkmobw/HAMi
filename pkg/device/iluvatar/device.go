@@ -17,186 +17,172 @@ limitations under the License.
 package iluvatar
 
 import (
-	"errors"
 	"flag"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/util"
-	"github.com/Project-HAMi/HAMi/pkg/util/nodelock"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/klog/v2"
 )
 
-var (
-	enableIluvatar bool
-)
-
 type IluvatarDevices struct {
-	config           IluvatarConfig
-	nodeRegisterAnno string
-	useUUIDAnno      string
-	noUseUUIDAnno    string
-	handshakeAnno    string
 }
 
+const (
+	IluvatarGPUDevice       = "Iluvatar"
+	IluvatarGPUCommonWord   = "Iluvatar"
+	IluvatarDeviceSelection = "iluvatar.ai/predicate-gpu-idx-"
+	// IluvatarUseUUID is user can use specify Iluvatar device for set Iluvatar UUID.
+	IluvatarUseUUID = "iluvatar.ai/use-gpuuuid"
+	// IluvatarNoUseUUID is user can not use specify Iluvatar device for set Iluvatar UUID.
+	IluvatarNoUseUUID = "iluvatar.ai/nouse-gpuuuid"
+)
+
+var (
+	IluvatarResourceCount  string
+	IluvatarResourceMemory string
+	IluvatarResourceCores  string
+)
+
 type IluvatarConfig struct {
-	CommonWord         string `yaml:"commonWord"`
-	ChipName           string `yaml:"chipName"`
 	ResourceCountName  string `yaml:"resourceCountName"`
 	ResourceMemoryName string `yaml:"resourceMemoryName"`
 	ResourceCoreName   string `yaml:"resourceCoreName"`
 }
 
-func InitIluvatarDevice(config []IluvatarConfig) []*IluvatarDevices {
-	var devs []*IluvatarDevices
-	if !enableIluvatar {
-		return devs
-	}
-	for _, vgpu := range config {
-		commonWord := vgpu.CommonWord
-		dev := &IluvatarDevices{
-			config:           vgpu,
-			nodeRegisterAnno: fmt.Sprintf("hami.io/node-%s-register", commonWord),
-			useUUIDAnno:      fmt.Sprintf("hami.io/use-%s-uuid", commonWord),
-			noUseUUIDAnno:    fmt.Sprintf("hami.io/no-use-%s-uuid", commonWord),
-			handshakeAnno:    fmt.Sprintf("hami.io/node-handshake-%s", commonWord),
-		}
-		device.InRequestDevices[commonWord] = fmt.Sprintf("hami.io/%s-devices-to-allocate", commonWord)
-		device.SupportDevices[commonWord] = fmt.Sprintf("hami.io/%s-devices-allocated", commonWord)
-		util.HandshakeAnnos[commonWord] = dev.handshakeAnno
-		devs = append(devs, dev)
-		klog.Infof("load iluvatar gpu config %s: %v", commonWord, dev.config)
-	}
-	return devs
+func InitIluvatarDevice(config IluvatarConfig) *IluvatarDevices {
+	IluvatarResourceCount = config.ResourceCountName
+	IluvatarResourceMemory = config.ResourceMemoryName
+	IluvatarResourceCores = config.ResourceCoreName
+	util.InRequestDevices[IluvatarGPUDevice] = "hami.io/iluvatar-vgpu-devices-to-allocate"
+	util.SupportDevices[IluvatarGPUDevice] = "hami.io/iluvatar-vgpu-devices-allocated"
+	return &IluvatarDevices{}
 }
 
 func (dev *IluvatarDevices) CommonWord() string {
-	return dev.config.CommonWord
+	return IluvatarGPUCommonWord
 }
 
 func ParseConfig(fs *flag.FlagSet) {
-	fs.BoolVar(&enableIluvatar, "enable-iluvatar", false, "enable iluvatar device")
+	fs.StringVar(&IluvatarResourceCount, "iluvatar-name", "iluvatar.ai/vgpu", "iluvatar resource count")
+	fs.StringVar(&IluvatarResourceMemory, "iluvatar-memory", "iluvatar.ai/vcuda-memory", "iluvatar memory resource")
+	fs.StringVar(&IluvatarResourceCores, "iluvatar-cores", "iluvatar.ai/vcuda-core", "iluvatar core resource")
 }
 
 func (dev *IluvatarDevices) MutateAdmission(ctr *corev1.Container, p *corev1.Pod) (bool, error) {
-	count, ok := ctr.Resources.Limits[corev1.ResourceName(dev.config.ResourceCountName)]
+	count, ok := ctr.Resources.Limits[corev1.ResourceName(IluvatarResourceCount)]
 	if ok {
 		if count.Value() > 1 {
-			ctr.Resources.Limits[corev1.ResourceName(dev.config.ResourceCoreName)] = *resource.NewQuantity(count.Value()*int64(100), resource.DecimalSI)
-		}
-		hasEnv := false
-		for _, env := range ctr.Env {
-			if env.Name == "SOL_CONTINER_NAME" {
-				hasEnv = true
-				break
-			}
-		}
-		if !hasEnv && ctr.Name != "" {
-			envVar := corev1.EnvVar{
-				Name:  "SOL_CONTINER_NAME", // Note: This should be "SOL_CONTAINER_NAME", but keeping the incorrect "SOL_CONTINER_NAME" for backward compatibility
-				Value: ctr.Name,
-			}
-			if ctr.Env == nil {
-				ctr.Env = []corev1.EnvVar{envVar}
-			} else {
-				ctr.Env = append(ctr.Env, envVar)
-			}
+			ctr.Resources.Limits[corev1.ResourceName(IluvatarResourceCores)] = *resource.NewQuantity(count.Value()*int64(100), resource.DecimalSI)
 		}
 	}
 	return ok, nil
 }
 
-func (dev *IluvatarDevices) GetNodeDevices(n corev1.Node) ([]*device.DeviceInfo, error) {
-	devEncoded, ok := n.Annotations[dev.nodeRegisterAnno]
-	if !ok {
-		return []*device.DeviceInfo{}, errors.New("annos not found " + dev.nodeRegisterAnno)
+func (dev *IluvatarDevices) GetNodeDevices(n corev1.Node) ([]*util.DeviceInfo, error) {
+	nodedevices := []*util.DeviceInfo{}
+	i := 0
+	cards, _ := n.Status.Capacity.Name(corev1.ResourceName(IluvatarResourceCores), resource.DecimalSI).AsInt64()
+	memoryTotal, _ := n.Status.Capacity.Name(corev1.ResourceName(IluvatarResourceMemory), resource.DecimalSI).AsInt64()
+	for int64(i)*100 < cards {
+		nodedevices = append(nodedevices, &util.DeviceInfo{
+			Index:   uint(i),
+			ID:      n.Name + "-iluvatar-" + fmt.Sprint(i),
+			Count:   100,
+			Devmem:  int32(memoryTotal * 256 * 100 / cards),
+			Devcore: 100,
+			Type:    IluvatarGPUDevice,
+			Numa:    0,
+			Health:  true,
+		})
+		i++
 	}
-	nodedevices, err := device.DecodeNodeDevices(devEncoded)
-	if err != nil {
-		klog.ErrorS(err, "failed to decode node devices", "node", n.Name, "device annotation", devEncoded)
-		return []*device.DeviceInfo{}, err
-	}
-	for idx := range nodedevices {
-		nodedevices[idx].DeviceVendor = dev.config.CommonWord
-	}
-	if len(nodedevices) == 0 {
-		klog.InfoS("no gpu device found", "node", n.Name, "device annotation", devEncoded)
-		return []*device.DeviceInfo{}, errors.New("no gpu found on node")
-	}
-
-	devDecoded := device.EncodeNodeDevices(nodedevices)
-	klog.V(5).InfoS("nodes device information", "node", n.Name, "nodedevices", devDecoded)
 	return nodedevices, nil
 }
 
-func (dev *IluvatarDevices) PatchAnnotations(pod *corev1.Pod, annoinput *map[string]string, pd device.PodDevices) map[string]string {
-	commonWord := dev.CommonWord()
-	devlist, ok := pd[commonWord]
+func (dev *IluvatarDevices) PatchAnnotations(annoinput *map[string]string, pd util.PodDevices) map[string]string {
+	devlist, ok := pd[IluvatarGPUDevice]
 	if ok && len(devlist) > 0 {
-		deviceStr := device.EncodePodSingleDevice(devlist)
-		(*annoinput)[device.InRequestDevices[commonWord]] = deviceStr
-		(*annoinput)[device.SupportDevices[commonWord]] = deviceStr
-		klog.V(5).Infof("pod add notation key [%s], values is [%s]", device.InRequestDevices[commonWord], deviceStr)
-		klog.V(5).Infof("pod add notation key [%s], values is [%s]", device.SupportDevices[commonWord], deviceStr)
+		(*annoinput)[util.InRequestDevices[IluvatarGPUDevice]] = util.EncodePodSingleDevice(devlist)
+		(*annoinput)[util.SupportDevices[IluvatarGPUDevice]] = util.EncodePodSingleDevice(devlist)
+		(*annoinput)["iluvatar.ai/gpu-assigned"] = "false"
+		(*annoinput)["iluvatar.ai/predicate-time"] = strconv.FormatInt(time.Now().UnixNano(), 10)
+		for idx, dp := range devlist {
+			annoKey := IluvatarDeviceSelection + fmt.Sprint(idx)
+			value := ""
+			for _, val := range dp {
+				value = value + fmt.Sprint(val.Idx) + ","
+			}
+			if len(value) > 0 {
+				(*annoinput)[annoKey] = strings.TrimRight(value, ",")
+			}
+		}
 	}
 	return *annoinput
 }
 
 func (dev *IluvatarDevices) LockNode(n *corev1.Node, p *corev1.Pod) error {
-	found := false
-	for _, val := range p.Spec.Containers {
-		if (dev.GenerateResourceRequests(&val).Nums) > 0 {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return nil
-	}
-
-	return nodelock.LockNode(n.Name, nodelock.NodeLockKey, p)
+	return nil
 }
 
 func (dev *IluvatarDevices) ReleaseNodeLock(n *corev1.Node, p *corev1.Pod) error {
-	found := false
-	for _, val := range p.Spec.Containers {
-		if (dev.GenerateResourceRequests(&val).Nums) > 0 {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return nil
-	}
-
-	return nodelock.ReleaseNodeLock(n.Name, nodelock.NodeLockKey, p, false)
+	return nil
 }
 
 func (dev *IluvatarDevices) NodeCleanUp(nn string) error {
 	return nil
 }
 
-func (dev *IluvatarDevices) checkType(annos map[string]string, d device.DeviceUsage, n device.ContainerDeviceRequest) (bool, bool, bool) {
-	if strings.Compare(n.Type, dev.config.CommonWord) == 0 {
+func (dev *IluvatarDevices) CheckType(annos map[string]string, d util.DeviceUsage, n util.ContainerDeviceRequest) (bool, bool, bool) {
+	if strings.Compare(n.Type, IluvatarGPUDevice) == 0 {
 		return true, true, false
 	}
 	return false, false, false
 }
 
-func (dev *IluvatarDevices) CheckHealth(devType string, n *corev1.Node) (bool, bool) {
-	return device.CheckHealth(devType, n)
+func (dev *IluvatarDevices) CheckUUID(annos map[string]string, d util.DeviceUsage) bool {
+	userUUID, ok := annos[IluvatarUseUUID]
+	if ok {
+		klog.V(5).Infof("check uuid for Iluvatar user uuid [%s], device id is %s", userUUID, d.ID)
+		// use , symbol to connect multiple uuid
+		userUUIDs := strings.Split(userUUID, ",")
+		for _, uuid := range userUUIDs {
+			if d.ID == uuid {
+				return true
+			}
+		}
+		return false
+	}
+
+	noUserUUID, ok := annos[IluvatarNoUseUUID]
+	if ok {
+		klog.V(5).Infof("check uuid for Iluvatar not user uuid [%s], device id is %s", noUserUUID, d.ID)
+		// use , symbol to connect multiple uuid
+		noUserUUIDs := strings.Split(noUserUUID, ",")
+		for _, uuid := range noUserUUIDs {
+			if d.ID == uuid {
+				return false
+			}
+		}
+		return true
+	}
+	return true
 }
 
-func (dev *IluvatarDevices) GenerateResourceRequests(ctr *corev1.Container) device.ContainerDeviceRequest {
+func (dev *IluvatarDevices) CheckHealth(devType string, n *corev1.Node) (bool, bool) {
+	return true, true
+}
+
+func (dev *IluvatarDevices) GenerateResourceRequests(ctr *corev1.Container) util.ContainerDeviceRequest {
 	klog.Info("Start to count iluvatar devices for container ", ctr.Name)
-	iluvatarResourceCount := corev1.ResourceName(dev.config.ResourceCountName)
-	iluvatarResourceMem := corev1.ResourceName(dev.config.ResourceMemoryName)
-	iluvatarResourceCores := corev1.ResourceName(dev.config.ResourceCoreName)
+	iluvatarResourceCount := corev1.ResourceName(IluvatarResourceCount)
+	iluvatarResourceMem := corev1.ResourceName(IluvatarResourceMemory)
+	iluvatarResourceCores := corev1.ResourceName(IluvatarResourceCores)
 	v, ok := ctr.Resources.Limits[iluvatarResourceCount]
 	if !ok {
 		v, ok = ctr.Resources.Requests[iluvatarResourceCount]
@@ -232,130 +218,29 @@ func (dev *IluvatarDevices) GenerateResourceRequests(ctr *corev1.Container) devi
 				mempnum = 100
 			}
 
-			return device.ContainerDeviceRequest{
+			return util.ContainerDeviceRequest{
 				Nums:             int32(n),
-				Type:             dev.config.CommonWord,
+				Type:             IluvatarGPUDevice,
 				Memreq:           int32(memnum),
 				MemPercentagereq: int32(mempnum),
 				Coresreq:         corenum,
 			}
 		}
 	}
-	return device.ContainerDeviceRequest{}
+	return util.ContainerDeviceRequest{}
 }
 
-func (dev *IluvatarDevices) ScoreNode(node *corev1.Node, podDevices device.PodSingleDevice, previous []*device.DeviceUsage, policy string) float32 {
+func (dev *IluvatarDevices) CustomFilterRule(allocated *util.PodDevices, request util.ContainerDeviceRequest, toAllocate util.ContainerDevices, device *util.DeviceUsage) bool {
+	return true
+}
+
+func (dev *IluvatarDevices) ScoreNode(node *corev1.Node, podDevices util.PodSingleDevice, policy string) float32 {
 	return 0
 }
 
-func (dev *IluvatarDevices) AddResourceUsage(pod *corev1.Pod, n *device.DeviceUsage, ctr *device.ContainerDevice) error {
+func (dev *IluvatarDevices) AddResourceUsage(n *util.DeviceUsage, ctr *util.ContainerDevice) error {
 	n.Used++
 	n.Usedcores += ctr.Usedcores
 	n.Usedmem += ctr.Usedmem
 	return nil
-}
-
-func (ilu *IluvatarDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
-	k := request
-	originReq := k.Nums
-	prevnuma := -1
-	klog.InfoS("Allocating device for container request", "pod", klog.KObj(pod), "card request", k)
-	var tmpDevs map[string]device.ContainerDevices
-	tmpDevs = make(map[string]device.ContainerDevices)
-	reason := make(map[string]int)
-	for i := range devices {
-		dev := devices[i]
-		klog.V(4).InfoS("scoring pod", "pod", klog.KObj(pod), "device", dev.ID, "Memreq", k.Memreq, "MemPercentagereq", k.MemPercentagereq, "Coresreq", k.Coresreq, "Nums", k.Nums, "device index", i)
-
-		_, found, numa := ilu.checkType(pod.GetAnnotations(), *dev, k)
-		if !found {
-			reason[common.CardTypeMismatch]++
-			klog.V(5).InfoS(common.CardTypeMismatch, "pod", klog.KObj(pod), "device", dev.ID, dev.Type, k.Type)
-			continue
-		}
-		if numa && prevnuma != dev.Numa {
-			if k.Nums != originReq {
-				reason[common.NumaNotFit] += len(tmpDevs)
-				klog.V(5).InfoS(common.NumaNotFit, "pod", klog.KObj(pod), "device", dev.ID, "k.nums", k.Nums, "numa", numa, "prevnuma", prevnuma, "device numa", dev.Numa)
-			}
-			k.Nums = originReq
-			prevnuma = dev.Numa
-			tmpDevs = make(map[string]device.ContainerDevices)
-		}
-		if !device.CheckUUID(pod.GetAnnotations(), dev.ID, ilu.useUUIDAnno, ilu.noUseUUIDAnno, ilu.CommonWord()) {
-			reason[common.CardUUIDMismatch]++
-			klog.V(5).InfoS(common.CardUUIDMismatch, "pod", klog.KObj(pod), "device", dev.ID, "current device info is:", *dev)
-			continue
-		}
-
-		memreq := int32(0)
-		if dev.Count <= dev.Used {
-			reason[common.CardTimeSlicingExhausted]++
-			klog.V(5).InfoS(common.CardTimeSlicingExhausted, "pod", klog.KObj(pod), "device", dev.ID, "count", dev.Count, "used", dev.Used)
-			continue
-		}
-		if k.Coresreq > 100 {
-			klog.ErrorS(nil, "core limit can't exceed 100", "pod", klog.KObj(pod), "device", dev.ID)
-			k.Coresreq = 100
-			//return false, tmpDevs
-		}
-		if k.Memreq > 0 {
-			memreq = k.Memreq
-		}
-		if k.MemPercentagereq != 101 && k.Memreq == 0 {
-			//This incurs an issue
-			memreq = dev.Totalmem * k.MemPercentagereq / 100
-		}
-		if dev.Totalmem-dev.Usedmem < memreq {
-			reason[common.CardInsufficientMemory]++
-			klog.V(5).InfoS(common.CardInsufficientMemory, "pod", klog.KObj(pod), "device", dev.ID, "device index", i, "device total memory", dev.Totalmem, "device used memory", dev.Usedmem, "request memory", memreq)
-			continue
-		}
-		if dev.Totalcore-dev.Usedcores < k.Coresreq {
-			reason[common.CardInsufficientCore]++
-			klog.V(5).InfoS(common.CardInsufficientCore, "pod", klog.KObj(pod), "device", dev.ID, "device index", i, "device total core", dev.Totalcore, "device used core", dev.Usedcores, "request cores", k.Coresreq)
-			continue
-		}
-		// Coresreq=100 indicates it want this card exclusively
-		if dev.Totalcore == 100 && k.Coresreq == 100 && dev.Used > 0 {
-			reason[common.ExclusiveDeviceAllocateConflict]++
-			klog.V(5).InfoS(common.ExclusiveDeviceAllocateConflict, "pod", klog.KObj(pod), "device", dev.ID, "device index", i, "used", dev.Used)
-			continue
-		}
-		// You can't allocate core=0 job to an already full GPU
-		if dev.Totalcore != 0 && dev.Usedcores == dev.Totalcore && k.Coresreq == 0 {
-			reason[common.CardComputeUnitsExhausted]++
-			klog.V(5).InfoS(common.CardComputeUnitsExhausted, "pod", klog.KObj(pod), "device", dev.ID, "device index", i)
-			continue
-		}
-		if k.Nums > 0 {
-			klog.V(5).InfoS("find fit device", "pod", klog.KObj(pod), "device", dev.ID)
-			k.Nums--
-			tmpDevs[k.Type] = append(tmpDevs[k.Type], device.ContainerDevice{
-				Idx:       int(dev.Index),
-				UUID:      dev.ID,
-				Type:      k.Type,
-				Usedmem:   memreq,
-				Usedcores: k.Coresreq,
-			})
-		}
-		if k.Nums == 0 {
-			klog.V(4).InfoS("device allocate success", "pod", klog.KObj(pod), "allocate device", tmpDevs)
-			return true, tmpDevs, ""
-		}
-
-	}
-	if len(tmpDevs) > 0 {
-		reason[common.AllocatedCardsInsufficientRequest] = len(tmpDevs)
-		klog.V(5).InfoS(common.AllocatedCardsInsufficientRequest, "pod", klog.KObj(pod), "request", originReq, "allocated", len(tmpDevs))
-	}
-	return false, tmpDevs, common.GenReason(reason, len(devices))
-}
-
-func (dev *IluvatarDevices) GetResourceNames() device.ResourceNames {
-	return device.ResourceNames{
-		ResourceCountName:  dev.config.ResourceCountName,
-		ResourceMemoryName: dev.config.ResourceMemoryName,
-		ResourceCoreName:   dev.config.ResourceCoreName,
-	}
 }

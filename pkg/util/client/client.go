@@ -28,65 +28,24 @@ import (
 	"k8s.io/klog/v2"
 )
 
-type Client struct {
-	// Embedded kubernetes.Interface to avoid name conflicts.
-	kubernetes.Interface
-	config *rest.Config
-}
-
 var (
 	KubeClient kubernetes.Interface
 	once       sync.Once
 )
 
-func init() {
-	KubeClient = nil
-}
-
-// GetClient returns the global Kubernetes client.
 func GetClient() kubernetes.Interface {
+	once.Do(func() {
+		var err error
+		KubeClient, err = newClient()
+		if err != nil {
+			klog.Fatalf("Failed to create Kubernetes client: %v", err)
+		}
+	})
 	return KubeClient
 }
 
-// NewClient creates a new Kubernetes client with the given options.
-func NewClient(opts ...Option) (*Client, error) {
-	restConfig, err := loadKubeConfig()
-	if err != nil {
-		return nil, fmt.Errorf("failed to load kubeconfig: %w", err)
-	}
-
-	// Apply WithDefaults option first to set default values.
-	WithDefaults()(restConfig)
-
-	// Then apply user-provided options that will override defaults if specified.
-	for _, opt := range opts {
-		opt(restConfig)
-	}
-
-	clientset, err := kubernetes.NewForConfig(restConfig)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create kubernetes client: %w", err)
-	}
-
-	return &Client{
-		Interface: clientset,
-		config:    restConfig,
-	}, nil
-}
-
-// InitGlobalClient initializes the global Kubernetes client with the given options.
-func InitGlobalClient(opts ...Option) {
-	once.Do(func() {
-		client, err := NewClient(opts...)
-		if err != nil {
-			klog.Fatalf("Failed to initialize global client: %v", err)
-		}
-		KubeClient = client.Interface
-	})
-}
-
-// loadKubeConfig loads Kubernetes configuration from the environment or in-cluster.
-func loadKubeConfig() (*rest.Config, error) {
+// newClient initializes a new Kubernetes client.
+func newClient() (kubernetes.Interface, error) {
 	kubeConfigPath := os.Getenv("KUBECONFIG")
 	if kubeConfigPath == "" {
 		kubeConfigPath = filepath.Join(os.Getenv("HOME"), ".kube", "config")
@@ -95,7 +54,16 @@ func loadKubeConfig() (*rest.Config, error) {
 	config, err := clientcmd.BuildConfigFromFlags("", kubeConfigPath)
 	if err != nil {
 		klog.Infof("BuildConfigFromFlags failed for file %s: %v. Using in-cluster config.", kubeConfigPath, err)
-		return rest.InClusterConfig()
+		config, err = rest.InClusterConfig()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get in-cluster config: %w", err)
+		}
 	}
-	return config, nil
+
+	clientset, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create kubernetes client: %w", err)
+	}
+
+	return clientset, nil
 }

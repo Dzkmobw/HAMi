@@ -20,19 +20,17 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"testing"
+
+	"github.com/Project-HAMi/HAMi/pkg/util"
+	"github.com/Project-HAMi/HAMi/pkg/util/client"
 
 	"gotest.tools/v3/assert"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/fake"
-	"k8s.io/klog/v2"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/util"
-	"github.com/Project-HAMi/HAMi/pkg/util/client"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/klog/v2"
 )
 
 func Test_MutateAdmission(t *testing.T) {
@@ -205,7 +203,7 @@ func Test_GetNodeDevices(t *testing.T) {
 	tests := []struct {
 		name string
 		args corev1.Node
-		want []*device.DeviceInfo
+		want []*util.DeviceInfo
 		err  error
 	}{
 		{
@@ -215,7 +213,7 @@ func Test_GetNodeDevices(t *testing.T) {
 					Annotations: map[string]string{},
 				},
 			},
-			want: []*device.DeviceInfo{},
+			want: []*util.DeviceInfo{},
 			err:  errors.New("annos not found " + RegisterAnnos),
 		},
 		{
@@ -227,18 +225,17 @@ func Test_GetNodeDevices(t *testing.T) {
 					},
 				},
 			},
-			want: []*device.DeviceInfo{
+			want: []*util.DeviceInfo{
 				{
-					ID:           "test-0",
-					Count:        int32(1),
-					Devmem:       int32(1024),
-					Devcore:      int32(100),
-					Type:         dev.CommonWord(),
-					Numa:         0,
-					Health:       true,
-					Index:        uint(0),
-					Mode:         "test",
-					DeviceVendor: HygonDCUCommonWord,
+					ID:      "test-0",
+					Count:   int32(1),
+					Devmem:  int32(1024),
+					Devcore: int32(100),
+					Type:    dev.CommonWord(),
+					Numa:    0,
+					Health:  true,
+					Index:   uint(0),
+					Mode:    "test",
 				},
 			},
 			err: nil,
@@ -252,7 +249,7 @@ func Test_GetNodeDevices(t *testing.T) {
 					},
 				},
 			},
-			want: []*device.DeviceInfo{},
+			want: []*util.DeviceInfo{},
 			err:  errors.New("no gpu found on node"),
 		},
 		{
@@ -264,7 +261,7 @@ func Test_GetNodeDevices(t *testing.T) {
 					},
 				},
 			},
-			want: []*device.DeviceInfo{},
+			want: []*util.DeviceInfo{},
 			err:  errors.New("node annotations not decode successfully"),
 		},
 		{
@@ -276,7 +273,7 @@ func Test_GetNodeDevices(t *testing.T) {
 					},
 				},
 			},
-			want: []*device.DeviceInfo{},
+			want: []*util.DeviceInfo{},
 			err:  errors.New("node annotations not decode successfully"),
 		},
 	}
@@ -366,13 +363,13 @@ func Test_CheckHealth(t *testing.T) {
 	}
 }
 
-func Test_checkType(t *testing.T) {
+func Test_CheckType(t *testing.T) {
 	tests := []struct {
 		name string
 		args struct {
 			annos map[string]string
-			d     device.DeviceUsage
-			n     device.ContainerDeviceRequest
+			d     util.DeviceUsage
+			n     util.ContainerDeviceRequest
 		}
 		want1 bool
 		want2 bool
@@ -382,16 +379,16 @@ func Test_checkType(t *testing.T) {
 			name: "the same type",
 			args: struct {
 				annos map[string]string
-				d     device.DeviceUsage
-				n     device.ContainerDeviceRequest
+				d     util.DeviceUsage
+				n     util.ContainerDeviceRequest
 			}{
 				annos: map[string]string{
 					"hygon.com/use-dcutype": "DCU",
 				},
-				d: device.DeviceUsage{
+				d: util.DeviceUsage{
 					Type: "DCU",
 				},
-				n: device.ContainerDeviceRequest{
+				n: util.ContainerDeviceRequest{
 					Type: "DCU",
 				},
 			},
@@ -403,16 +400,16 @@ func Test_checkType(t *testing.T) {
 			name: "the different type",
 			args: struct {
 				annos map[string]string
-				d     device.DeviceUsage
-				n     device.ContainerDeviceRequest
+				d     util.DeviceUsage
+				n     util.ContainerDeviceRequest
 			}{
 				annos: map[string]string{
 					"hygon.com/use-dcutype": "DCU",
 				},
-				d: device.DeviceUsage{
+				d: util.DeviceUsage{
 					Type: "DCU",
 				},
-				n: device.ContainerDeviceRequest{
+				n: util.ContainerDeviceRequest{
 					Type: "test",
 				},
 			},
@@ -424,10 +421,102 @@ func Test_checkType(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			dev := DCUDevices{}
-			result1, result2, result3 := dev.checkType(test.args.annos, test.args.d, test.args.n)
+			result1, result2, result3 := dev.CheckType(test.args.annos, test.args.d, test.args.n)
 			assert.Equal(t, result1, test.want1)
 			assert.Equal(t, result2, test.want2)
 			assert.Equal(t, result3, test.want3)
+		})
+	}
+}
+
+func Test_CheckUUID(t *testing.T) {
+	tests := []struct {
+		name string
+		args struct {
+			annos map[string]string
+			d     util.DeviceUsage
+		}
+		want bool
+	}{
+		{
+			name: "device id the same as the dcu in use uuid",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					"hygon.com/use-gpuuuid": "123",
+				},
+				d: util.DeviceUsage{
+					ID: "123",
+				},
+			},
+			want: true,
+		},
+		{
+			name: "device id the different from the dcu in use uuid",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					"hygon.com/use-gpuuuid": "123",
+				},
+				d: util.DeviceUsage{
+					ID: "456",
+				},
+			},
+			want: false,
+		},
+		{
+			name: "no dcu in use uuid annos",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{},
+				d: util.DeviceUsage{
+					ID: "456",
+				},
+			},
+			want: true,
+		},
+		{
+			name: "device id the same as the dcu no use uuid",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					"hygon.com/nouse-gpuuuid": "123",
+				},
+				d: util.DeviceUsage{
+					ID: "123",
+				},
+			},
+			want: false,
+		},
+		{
+			name: "device id the different from the dcu no use uuid",
+			args: struct {
+				annos map[string]string
+				d     util.DeviceUsage
+			}{
+				annos: map[string]string{
+					"hygon.com/nouse-gpuuuid": "123",
+				},
+				d: util.DeviceUsage{
+					ID: "456",
+				},
+			},
+			want: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dev := DCUDevices{}
+			result := dev.CheckUUID(test.args.annos, test.args.d)
+			assert.Equal(t, result, test.want)
 		})
 	}
 }
@@ -437,7 +526,7 @@ func Test_PatchAnnotations(t *testing.T) {
 		name string
 		args struct {
 			annoinput *map[string]string
-			pd        device.PodDevices
+			pd        util.PodDevices
 		}
 		want map[string]string
 	}{
@@ -445,12 +534,12 @@ func Test_PatchAnnotations(t *testing.T) {
 			name: "exist device",
 			args: struct {
 				annoinput *map[string]string
-				pd        device.PodDevices
+				pd        util.PodDevices
 			}{
 				annoinput: &map[string]string{},
-				pd: device.PodDevices{
-					HygonDCUDevice: device.PodSingleDevice{
-						[]device.ContainerDevice{
+				pd: util.PodDevices{
+					HygonDCUDevice: util.PodSingleDevice{
+						[]util.ContainerDevice{
 							{
 								Idx:       1,
 								UUID:      "test1",
@@ -463,18 +552,18 @@ func Test_PatchAnnotations(t *testing.T) {
 				},
 			},
 			want: map[string]string{
-				device.InRequestDevices[HygonDCUDevice]: "test1,DCU,2048,1:;",
-				device.SupportDevices[HygonDCUDevice]:   "test1,DCU,2048,1:;",
+				util.InRequestDevices[HygonDCUDevice]: "test1,DCU,2048,1:;",
+				util.SupportDevices[HygonDCUDevice]:   "test1,DCU,2048,1:;",
 			},
 		},
 		{
 			name: "no device",
 			args: struct {
 				annoinput *map[string]string
-				pd        device.PodDevices
+				pd        util.PodDevices
 			}{
 				annoinput: &map[string]string{},
-				pd:        device.PodDevices{},
+				pd:        util.PodDevices{},
 			},
 			want: map[string]string{},
 		},
@@ -482,7 +571,7 @@ func Test_PatchAnnotations(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			dev := DCUDevices{}
-			result := dev.PatchAnnotations(&corev1.Pod{}, test.args.annoinput, test.args.pd)
+			result := dev.PatchAnnotations(test.args.annoinput, test.args.pd)
 			assert.DeepEqual(t, result, test.want)
 		})
 	}
@@ -492,7 +581,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 	tests := []struct {
 		name string
 		args *corev1.Container
-		want device.ContainerDeviceRequest
+		want util.ContainerDeviceRequest
 	}{
 		{
 			name: "don't set to limits and request",
@@ -502,7 +591,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 					Requests: corev1.ResourceList{},
 				},
 			},
-			want: device.ContainerDeviceRequest{},
+			want: util.ContainerDeviceRequest{},
 		},
 		{
 			name: "dcuResourceCount,dcuesourceMem and dcuResourceCores set to limits and request",
@@ -520,7 +609,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 					},
 				},
 			},
-			want: device.ContainerDeviceRequest{
+			want: util.ContainerDeviceRequest{
 				Nums:             int32(1),
 				Type:             HygonDCUDevice,
 				Memreq:           int32(1024),
@@ -542,7 +631,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 					},
 				},
 			},
-			want: device.ContainerDeviceRequest{
+			want: util.ContainerDeviceRequest{
 				Nums:             int32(1),
 				Type:             HygonDCUDevice,
 				Memreq:           int32(1024),
@@ -563,7 +652,7 @@ func Test_GenerateResourceRequests(t *testing.T) {
 					},
 				},
 			},
-			want: device.ContainerDeviceRequest{
+			want: util.ContainerDeviceRequest{
 				Nums:             int32(1),
 				Type:             HygonDCUDevice,
 				Memreq:           int32(0),
@@ -583,583 +672,35 @@ func Test_GenerateResourceRequests(t *testing.T) {
 	}
 }
 
-func TestDevices_LockNode(t *testing.T) {
+func Test_NodeCleanUp(t *testing.T) {
 	tests := []struct {
-		name        string
-		node        *corev1.Node
-		pod         *corev1.Pod
-		hasLock     bool
-		expectError bool
+		name string
+		args string
 	}{
 		{
-			name:        "Test with no containers",
-			node:        &corev1.Node{},
-			pod:         &corev1.Pod{Spec: corev1.PodSpec{}},
-			hasLock:     false,
-			expectError: false,
+			name: "node name don't exist",
+			args: "test-node1",
 		},
 		{
-			name: "Test with non-zero resource requests",
-			node: &corev1.Node{},
-			pod: &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
-				"hygon.com/dcunum": resource.MustParse("1"),
-			}}}}}},
-			hasLock:     true,
-			expectError: false,
+			name: "node name exist",
+			args: "dcu-node1",
 		},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Initialize fake clientset and pre-load test data
-			client.KubeClient = fake.NewSimpleClientset()
-			node := &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "testNode",
-					Annotations: map[string]string{"test-annotation-key": "test-annotation-value", device.InRequestDevices["DCU"]: "some-value"},
-				},
-			}
-
-			// Add the node to the fake clientset
-			_, err := client.KubeClient.CoreV1().Nodes().Create(context.Background(), node, metav1.CreateOptions{})
-			if err != nil {
-				t.Fatalf("Failed to create test node: %v", err)
-			}
-
-			dev := InitDCUDevice(HygonConfig{
-				ResourceCountName:  "hygon.com/dcunum",
-				ResourceMemoryName: "hygon.com/dcumem",
-				ResourceCoreName:   "hygon.com/dcucores",
-			})
-			err = dev.LockNode(node, tt.pod)
-			if tt.expectError {
-				assert.Equal(t, err != nil, true)
-			} else {
-				assert.NilError(t, err)
-			}
-			node, err = client.KubeClient.CoreV1().Nodes().Get(context.Background(), node.Name, metav1.GetOptions{})
-			assert.NilError(t, err)
-			fmt.Println(node.Annotations)
-			_, ok := node.Annotations[NodeLockDCU]
-			assert.Equal(t, ok, tt.hasLock)
-		})
-	}
-}
-
-func TestDevices_ReleaseNodeLock(t *testing.T) {
-	tests := []struct {
-		name        string
-		node        *corev1.Node
-		pod         *corev1.Pod
-		hasLock     bool
-		expectError bool
-	}{
-		{
-			name:        "Test with no containers",
-			node:        &corev1.Node{},
-			pod:         &corev1.Pod{Spec: corev1.PodSpec{}},
-			hasLock:     true,
-			expectError: false,
-		},
-		{
-			name: "Test with non-zero resource requests",
-			node: &corev1.Node{},
-			pod: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-				Name:      "nozerorr",
-				Namespace: "default",
-			}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
-				"hygon.com/dcunum": resource.MustParse("1"),
-			}}}}}},
-			hasLock:     false,
-			expectError: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Initialize fake clientset and pre-load test data
-			client.KubeClient = fake.NewSimpleClientset()
-			node := &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "testNode",
-					Annotations: map[string]string{"test-annotation-key": "test-annotation-value", device.InRequestDevices["DCU"]: "some-value", NodeLockDCU: "lock-values,default,nozerorr"},
-				},
-			}
-
-			// Add the node to the fake clientset
-			_, err := client.KubeClient.CoreV1().Nodes().Create(context.Background(), node, metav1.CreateOptions{})
-			if err != nil {
-				t.Fatalf("Failed to create test node: %v", err)
-			}
-
-			dev := InitDCUDevice(HygonConfig{
-				ResourceCountName:  "hygon.com/dcunum",
-				ResourceMemoryName: "hygon.com/dcumem",
-				ResourceCoreName:   "hygon.com/dcucores",
-			})
-			err = dev.ReleaseNodeLock(node, tt.pod)
-			if tt.expectError {
-				assert.Equal(t, err != nil, true)
-			} else {
-				assert.NilError(t, err)
-			}
-			node, err = client.KubeClient.CoreV1().Nodes().Get(context.Background(), node.Name, metav1.GetOptions{})
-			assert.NilError(t, err)
-			fmt.Println(node.Annotations)
-			_, ok := node.Annotations[NodeLockDCU]
-			assert.Equal(t, ok, tt.hasLock)
-		})
-	}
-}
-
-func TestDevices_Fit(t *testing.T) {
-	config := HygonConfig{
-		ResourceCountName:  "hygon.com/dcunum",
-		ResourceMemoryName: "hygon.com/dcumem",
-		ResourceCoreName:   "hygon.com/dcucores",
-	}
-	dev := InitDCUDevice(config)
-
-	tests := []struct {
-		name       string
-		devices    []*device.DeviceUsage
-		request    device.ContainerDeviceRequest
-		annos      map[string]string
-		wantFit    bool
-		wantLen    int
-		wantDevIDs []string
-		wantReason string
-	}{
-		{
-			name: "fit success",
-			devices: []*device.DeviceUsage{
-				{
-					ID:        "dev-0",
-					Index:     0,
-					Used:      0,
-					Count:     100,
-					Usedmem:   0,
-					Totalmem:  128,
-					Totalcore: 100,
-					Usedcores: 0,
-					Numa:      0,
-					Type:      HygonDCUDevice,
-					Health:    true,
-				},
-				{
-					ID:        "dev-1",
-					Index:     0,
-					Used:      0,
-					Count:     100,
-					Usedmem:   0,
-					Totalmem:  128,
-					Totalcore: 100,
-					Usedcores: 0,
-					Numa:      0,
-					Type:      HygonDCUDevice,
-					Health:    true,
-				},
-			},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           64,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             HygonDCUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    true,
-			wantLen:    1,
-			wantDevIDs: []string{"dev-1"},
-			wantReason: "",
-		},
-		{
-			name: "fit fail: memory not enough",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  128,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      HygonDCUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             HygonDCUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardInsufficientMemory",
-		},
-		{
-			name: "fit fail: core not enough",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1024,
-				Totalcore: 100,
-				Usedcores: 100,
-				Numa:      0,
-				Type:      HygonDCUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             HygonDCUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardInsufficientCore",
-		},
-		{
-			name: "fit fail: type mismatch",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  128,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Health:    true,
-				Type:      HygonDCUDevice,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Type:             "OtherType",
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardTypeMismatch",
-		},
-		{
-			name: "fit fail: user assign use uuid mismatch",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-1",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      HygonDCUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             2,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             HygonDCUDevice,
-			},
-			annos:      map[string]string{DCUUseUUID: "dev-0"},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardUuidMismatch",
-		},
-		{
-			name: "fit fail: user assign no use uuid match",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      HygonDCUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             2,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             HygonDCUDevice,
-			},
-			annos:      map[string]string{DCUNoUseUUID: "dev-0"},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardUuidMismatch",
-		},
-		{
-			name: "fit fail: card overused",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      100,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      HygonDCUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         50,
-				Type:             HygonDCUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardTimeSlicingExhausted",
-		},
-		{
-			name: "fit success: but core limit can't exceed 100",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      0,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      HygonDCUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         120,
-				Type:             HygonDCUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    true,
-			wantLen:    1,
-			wantDevIDs: []string{"dev-0"},
-			wantReason: "",
-		},
-		{
-			name: "fit fail:  card exclusively",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 0,
-				Numa:      0,
-				Type:      HygonDCUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         100,
-				Type:             HygonDCUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 ExclusiveDeviceAllocateConflict",
-		},
-		{
-			name: "fit fail:  CardComputeUnitsExhausted",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 100,
-				Numa:      0,
-				Type:      HygonDCUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         0,
-				Type:             HygonDCUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 CardComputeUnitsExhausted",
-		},
-		{
-			name: "fit fail:  AllocatedCardsInsufficientRequest",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 10,
-				Numa:      0,
-				Type:      HygonDCUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             2,
-				Memreq:           512,
-				MemPercentagereq: 0,
-				Coresreq:         20,
-				Type:             HygonDCUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    false,
-			wantLen:    0,
-			wantDevIDs: []string{},
-			wantReason: "1/1 AllocatedCardsInsufficientRequest",
-		},
-		{
-			name: "fit success:  memory percentage",
-			devices: []*device.DeviceUsage{{
-				ID:        "dev-0",
-				Index:     0,
-				Used:      20,
-				Count:     100,
-				Usedmem:   0,
-				Totalmem:  1280,
-				Totalcore: 100,
-				Usedcores: 10,
-				Numa:      0,
-				Type:      HygonDCUDevice,
-				Health:    true,
-			}},
-			request: device.ContainerDeviceRequest{
-				Nums:             1,
-				Memreq:           0,
-				MemPercentagereq: 10,
-				Coresreq:         20,
-				Type:             HygonDCUDevice,
-			},
-			annos:      map[string]string{},
-			wantFit:    true,
-			wantLen:    1,
-			wantDevIDs: []string{"dev-0"},
-			wantReason: "",
-		},
-	}
-
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			allocated := &device.PodDevices{}
-			pod := &corev1.Pod{
+			dev := DCUDevices{}
+			ctx := context.Background()
+			node := corev1.Node{
 				ObjectMeta: metav1.ObjectMeta{
-					Annotations: test.annos,
+					Name: "dcu-node1",
 				},
 			}
-			fit, result, reason := dev.Fit(test.devices, test.request, pod, &device.NodeInfo{}, allocated)
-			if fit != test.wantFit {
-				t.Errorf("Fit: got %v, want %v", fit, test.wantFit)
+			client.GetClient().CoreV1().Nodes().Create(ctx, &node, metav1.CreateOptions{})
+			result := dev.NodeCleanUp(test.args)
+			if result != nil {
+				klog.Errorln("get node failed", result.Error())
 			}
-			if test.wantFit {
-				if len(result[HygonDCUDevice]) != test.wantLen {
-					t.Errorf("expected len: %d, got len %d", test.wantLen, len(result[HygonDCUDevice]))
-				}
-				for idx, id := range test.wantDevIDs {
-					if id != result[HygonDCUDevice][idx].UUID {
-						t.Errorf("expected device id: %s, got device id %s", id, result[HygonDCUDevice][idx].UUID)
-					}
-				}
-			}
-
-			if reason != test.wantReason {
-				t.Errorf("expected reason: %s, got reason: %s", test.wantReason, reason)
-			}
-		})
-	}
-}
-
-func TestDevices_AddResourceUsage(t *testing.T) {
-	tests := []struct {
-		name        string
-		deviceUsage *device.DeviceUsage
-		ctr         *device.ContainerDevice
-		wantErr     bool
-		wantUsage   *device.DeviceUsage
-	}{
-		{
-			name: "test add resource usage",
-			deviceUsage: &device.DeviceUsage{
-				ID:        "dev-0",
-				Used:      0,
-				Usedcores: 15,
-				Usedmem:   2000,
-			},
-			ctr: &device.ContainerDevice{
-				UUID:      "dev-0",
-				Usedcores: 50,
-				Usedmem:   1024,
-			},
-			wantUsage: &device.DeviceUsage{
-				ID:        "dev-0",
-				Used:      1,
-				Usedcores: 65,
-				Usedmem:   3024,
-			},
-			wantErr: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dev := &DCUDevices{}
-			if err := dev.AddResourceUsage(&corev1.Pod{}, tt.deviceUsage, tt.ctr); (err != nil) != tt.wantErr {
-				t.Errorf("AddResourceUsage() error=%v, wantErr %v", err, tt.wantErr)
-			}
-			if !tt.wantErr {
-				if tt.deviceUsage.Usedcores != tt.wantUsage.Usedcores {
-					t.Errorf("expected used cores: %d, got used cores %d", tt.wantUsage.Usedcores, tt.deviceUsage.Usedcores)
-				}
-				if tt.deviceUsage.Usedmem != tt.wantUsage.Usedmem {
-					t.Errorf("expected used mem: %d, got used mem %d", tt.wantUsage.Usedmem, tt.deviceUsage.Usedmem)
-				}
-				if tt.deviceUsage.Used != tt.wantUsage.Used {
-					t.Errorf("expected used: %d, got used %d", tt.wantUsage.Used, tt.deviceUsage.Used)
-				}
-			}
+			client.GetClient().CoreV1().Nodes().Delete(ctx, node.Name, metav1.DeleteOptions{})
 		})
 	}
 }
